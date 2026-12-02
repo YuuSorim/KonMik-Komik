@@ -1,7 +1,7 @@
 // ID: ext_mikoroku
 // NAME: Mikoroku
 // TYPE: comic
-// VERSION: 1.0.3
+// VERSION: 1.0.4
 // COLOR: #9D1018
 // ICON: https://www.google.com/s2/favicons?domain=mikoroku.com&sz=64
 // REFERER: https://mikoroku.com/
@@ -166,6 +166,12 @@ function fmtDate(iso) {
   return iso ? String(iso).substring(0, 10) : '-';
 }
 
+function shortTitle(title, titleRe) {
+  const m = String(title).match(/(chapter\s*\d+(?:\.\d+)?.*)$/i);
+  if (m) return m[1].trim();
+  return String(title).replace(titleRe, '').trim() || title;
+}
+
 function chapterNumber(title) {
   const m = String(title).match(/chapter\s*([\d]+(?:\.\d+)?)/i) || String(title).match(/([\d]+(?:\.\d+)?)\s*$/);
   return m ? parseFloat(m[1]) : -1;
@@ -303,15 +309,15 @@ function latinNames(m) {
     const n = x.trim();
     if (n && /[a-z]/i.test(n) && names.indexOf(n) < 0) names.push(n);
   });
-  return names.slice(0, 4);
+  return names.slice(0, 3);
 }
 
 // Mencari chapter di semua blog dengan beberapa cara (label, lalu pencarian teks)
 async function findChapterEntries(m) {
   const names = latinNames(m);
+  const slugText = String(m.slug || m.id || '').replace(/-/g, ' ').trim();
+  if (slugText && names.map(norm).indexOf(norm(slugText)) < 0) names.push(slugText); // ejaan di alamat komik
   const cands = names.map(norm);
-  const slugName = norm(String(m.slug || m.id || '').replace(/-/g, ' '));
-  if (slugName && cands.indexOf(slugName) < 0) cands.push(slugName);
   const log = [];
 
   for (const blog of BLOGS) {
@@ -329,8 +335,9 @@ async function findChapterEntries(m) {
     }
     for (const name of names) {
       try {
-        const found = (await fetchFeed(blog, name)).filter((e) => entryMatchesSeries(e, cands));
-        log.push(host + ' cari "' + name.substring(0, 30) + '": ' + found.length);
+        const all = await fetchFeed(blog, name);
+        const found = all.filter((e) => entryMatchesSeries(e, cands));
+        log.push(host + ' cari "' + name.substring(0, 30) + '": ' + found.length + '/' + all.length);
         if (found.length) return { entries: found, blog: blog, log: log };
       } catch (err) {
         log.push(host + ' cari gagal: ' + String(err.message || err).substring(0, 170));
@@ -392,7 +399,7 @@ var KonmikExtension = {
       const endpoint = url + '#' + encodeURIComponent(title) + '@' + encodeURIComponent(found.blog);
       chapters.push({
         id: endpoint,
-        title: title.replace(titleRe, '').trim() || title,
+        title: shortTitle(title, titleRe),
         endpoint: endpoint,
         date: fmtDate(e.published && e.published.$t),
         _n: chapterNumber(title)
