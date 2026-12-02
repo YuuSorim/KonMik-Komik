@@ -32,7 +32,7 @@ async function getText(url) {
 }
 
 function parseJson(text, url) {
-  let t = (text || '').trim();
+  let t = (text || '').replace(/^\s*\/\/[^\n]*\n/, '').trim();
   const jsonp = t.match(/^[\w$.]+\(([\s\S]*)\);?$/);
   if (jsonp) t = jsonp[1]; // buang pembungkus JSONP
   try {
@@ -40,6 +40,61 @@ function parseJson(text, url) {
   } catch (err) {
     throw new Error('Respons bukan JSON valid (' + (url || '') + ', ' + t.length + ' karakter). Awal isi: ' + t.substring(0, 120).replace(/\s+/g, ' '));
   }
+}
+
+// Membaca katalog dengan toleran: kalau JSON utuh gagal dibaca, setiap komik dibaca sendiri-sendiri.
+function cleanJson(t) {
+  return t
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, ' ')
+    .replace(/:\s*(NaN|-?Infinity|undefined)(?=\s*[,}\]])/g, ':null');
+}
+
+function splitObjects(t, from) {
+  const out = [];
+  let depth = 0, inStr = false, esc = false, start = -1;
+  for (let i = from; i < t.length; i++) {
+    const c = t.charAt(i);
+    if (inStr) {
+      if (esc) esc = false;
+      else if (c === '\\') esc = true;
+      else if (c === '"') inStr = false;
+      continue;
+    }
+    if (c === '"') inStr = true;
+    else if (c === '{') { if (depth === 0) start = i; depth++; }
+    else if (c === '}') {
+      depth--;
+      if (depth === 0 && start >= 0) { out.push(t.substring(start, i + 1)); start = -1; }
+      if (depth < 0) break;
+    } else if (c === ']' && depth === 0) break;
+  }
+  return out;
+}
+
+function parseCatalog(text, url) {
+  const t = (text || '').replace(/^\uFEFF/, '').trim();
+  try { return JSON.parse(t); } catch (e1) { /* lanjut */ }
+  try { return JSON.parse(cleanJson(t)); } catch (e2) { /* lanjut */ }
+
+  const m = t.match(/"manga"\s*:\s*\[/);
+  if (!m) throw new Error('Respons bukan JSON valid (' + url + ', ' + t.length + ' karakter). Awal isi: ' + t.substring(0, 120));
+  const parts = splitObjects(t, m.index + m[0].length);
+  const manga = [];
+  let bad = 0, firstErr = '';
+  for (const part of parts) {
+    try {
+      manga.push(JSON.parse(part));
+    } catch (e3) {
+      try {
+        manga.push(JSON.parse(cleanJson(part)));
+      } catch (e4) {
+        bad++;
+        if (!firstErr) firstErr = String(e4) + ' :: ' + part.substring(0, 160);
+      }
+    }
+  }
+  if (!manga.length) throw new Error('Semua data komik gagal dibaca (' + parts.length + ' item). Contoh: ' + firstErr);
+  return { manga: manga, skipped: bad };
 }
 
 function norm(s) {
@@ -82,7 +137,7 @@ function extractItems(json) {
 async function loadCatalog() {
   const now = Date.now();
   if (_catalog && now - _catalogAt < 60000) return _catalog;
-  const json = parseJson(await getText(SITE + '/api/catalog/metadata'), SITE + '/api/catalog/metadata');
+  const json = parseCatalog(await getText(SITE + '/api/catalog/metadata'), SITE + '/api/catalog/metadata');
   const seen = {};
   const list = [];
   for (const m of extractItems(json)) {
