@@ -1,9 +1,9 @@
 // ID: ext_mikoroku
 // NAME: Mikoroku
 // TYPE: comic
-// VERSION: 1.0.0
+// VERSION: 1.0.1
 // COLOR: #9D1018
-// ICON: https://mikoroku.com/assets/icons/favicon-32x32.png
+// ICON: https://www.google.com/s2/favicons?domain=mikoroku.com&sz=64
 // REFERER: https://mikoroku.com/
 
 const SITE = 'https://mikoroku.com';
@@ -189,9 +189,77 @@ function entryMatchesSeries(e, candidates) {
   for (const c of candidates) {
     if (!c) continue;
     if (cats.indexOf(c) >= 0) return true;
-    if (t.indexOf(c) === 0) return true;
+    if (t.indexOf(c) >= 0) return true;
   }
   return false;
+}
+
+function htmlToText(h) {
+  return String(h || '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/p>\s*<p[^>]*>/gi, '\n\n')
+    .replace(/<\/(p|div|li|h[1-6])>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#0?39;|&apos;/g, "'")
+    .replace(/&#(\d+);/g, (x, n) => String.fromCharCode(parseInt(n, 10)))
+    .replace(/&amp;/g, '&')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/ *\n */g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+async function fetchLabelFeed(blog, label) {
+  const url = blog + '/feeds/posts/default/-/' + encodeURIComponent(label) + '?alt=json&max-results=500';
+  const json = parseJson(await getText(url), url);
+  return (json.feed && json.feed.entry) || [];
+}
+
+function latinNames(m) {
+  const names = [String(m.title).trim()];
+  String(m.altTitle || '').split(';').forEach((x) => {
+    const n = x.trim();
+    if (n && /[a-z]/i.test(n) && names.indexOf(n) < 0) names.push(n);
+  });
+  return names.slice(0, 4);
+}
+
+// Mencari chapter di semua blog dengan beberapa cara (label, lalu pencarian teks)
+async function findChapterEntries(m) {
+  const names = latinNames(m);
+  const cands = names.map(norm);
+  const slugName = norm(String(m.slug || m.id || '').replace(/-/g, ' '));
+  if (slugName && cands.indexOf(slugName) < 0) cands.push(slugName);
+  const log = [];
+
+  for (const blog of BLOGS) {
+    const host = blog.replace(/^https?:\/\/(www\.)?/, '');
+    for (const name of names) {
+      try {
+        let list = await fetchLabelFeed(blog, name);
+        const onlyCh = list.filter((e) => (e.category || []).some((c) => norm(c.term) === 'chapter'));
+        if (onlyCh.length) list = onlyCh;
+        log.push(host + ' label "' + name.substring(0, 30) + '": ' + list.length);
+        if (list.length) return { entries: list, blog: blog, log: log };
+      } catch (err) {
+        log.push(host + ' label gagal: ' + String(err.message || err).substring(0, 60));
+      }
+    }
+    for (const name of names) {
+      try {
+        const found = (await fetchFeed(blog, name)).filter((e) => entryMatchesSeries(e, cands));
+        log.push(host + ' cari "' + name.substring(0, 30) + '": ' + found.length);
+        if (found.length) return { entries: found, blog: blog, log: log };
+      } catch (err) {
+        log.push(host + ' cari gagal: ' + String(err.message || err).substring(0, 60));
+      }
+    }
+  }
+  return { entries: [], blog: '', log: log };
 }
 
 var KonmikExtension = {
@@ -234,47 +302,37 @@ var KonmikExtension = {
     const m = catalog.find((x) => (x.slug || x.id) === slug || x.githubSlug === slug);
     if (!m) throw new Error('Komik tidak ditemukan atau disembunyikan');
 
-    // Nama seri yang dipakai di blog (judul + judul alternatif)
-    const candidates = [norm(m.title)];
-    String(m.altTitle || '').split(';').forEach((s) => {
-      const n = norm(s);
-      if (n && candidates.indexOf(n) < 0) candidates.push(n);
-    });
-
-    let entries = [];
-    let blogUsed = '';
-    for (const blog of BLOGS) {
-      try {
-        const found = (await fetchFeed(blog, m.title)).filter((e) => entryMatchesSeries(e, candidates));
-        if (found.length) {
-          entries = found;
-          blogUsed = blog;
-          break;
-        }
-      } catch (err) { /* coba blog cadangan */ }
-    }
-
-    const chapters = entries.map((e) => {
+    const found = await findChapterEntries(m);
+    const titleRe = new RegExp('^' + String(m.title).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*', 'i');
+    const seen = {};
+    const chapters = [];
+    for (const e of found.entries) {
       const title = (e.title && e.title.$t) || 'Chapter';
       const url = entryUrl(e);
-      const endpoint = url + '#' + encodeURIComponent(title) + '@' + encodeURIComponent(blogUsed);
-      return {
+      if (!url || seen[url]) continue;
+      seen[url] = true;
+      const endpoint = url + '#' + encodeURIComponent(title) + '@' + encodeURIComponent(found.blog);
+      chapters.push({
         id: endpoint,
-        title: title.replace(new RegExp('^' + String(m.title).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*', 'i'), '').trim() || title,
+        title: title.replace(titleRe, '').trim() || title,
         endpoint: endpoint,
         date: fmtDate(e.published && e.published.$t),
         _n: chapterNumber(title)
-      };
-    }).filter((c) => c.id.indexOf('http') === 0);
-
+      });
+    }
     chapters.sort((a, b) => b._n - a._n); // terbaru di atas
     chapters.forEach((c) => { delete c._n; });
+
+    let description = htmlToText(m.desc) || 'Tidak ada deskripsi.';
+    if (!chapters.length) {
+      description += '\n\n[Info: chapter tidak ditemukan. ' + found.log.join(' | ') + ']';
+    }
 
     const genres = Array.isArray(m.genres) ? m.genres.slice() : [];
     return {
       title: String(m.title).trim(),
       cover_url: coverOf(m),
-      description: String(m.desc || 'Tidak ada deskripsi.').trim(),
+      description: description,
       author: m.author || '-',
       artist: m.artist || m.author || '-',
       rating: m.rating ? String(m.rating) : '-',
