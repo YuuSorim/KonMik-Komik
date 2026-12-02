@@ -1,7 +1,7 @@
 // ID: ext_mikoroku
 // NAME: Mikoroku
 // TYPE: comic
-// VERSION: 1.0.2
+// VERSION: 1.0.3
 // COLOR: #9D1018
 // ICON: https://www.google.com/s2/favicons?domain=mikoroku.com&sz=64
 // REFERER: https://mikoroku.com/
@@ -27,7 +27,7 @@ let _catalogAt = 0;
 
 async function getText(url) {
   const res = await fetch(url, { headers: HEADERS });
-  if (!res.ok) throw new Error('HTTP ' + res.status + ' ' + url);
+  if (!res.ok) throw new Error('HTTP ' + res.status);
   return await res.text();
 }
 
@@ -38,7 +38,7 @@ function parseJson(text, url) {
   try {
     return JSON.parse(t);
   } catch (err) {
-    throw new Error('Respons bukan JSON valid (' + (url || '') + ', ' + t.length + ' karakter). Awal isi: ' + t.substring(0, 120).replace(/\s+/g, ' '));
+    throw new Error('JSON ditolak (' + t.length + ' karakter, awal: ' + t.substring(0, 50).replace(/\s+/g, ' ') + ')');
   }
 }
 
@@ -171,25 +171,90 @@ function chapterNumber(title) {
   return m ? parseFloat(m[1]) : -1;
 }
 
-// Membaca feed Blogger: coba JSON biasa, lalu format JSONP seperti yang dipakai situs
-async function blogJson(urlNoAlt) {
+// ---- Pembaca feed Blogger yang toleran (tidak bergantung pada JSON.parse) ----
+const ESC = { n: '\n', r: '\r', t: '\t', b: '\b', f: '\f', '/': '/', '\\': '\\', '"': '"' };
+
+function readJsonString(t, i) { // t.charAt(i) adalah tanda kutip pembuka
+  let out = '';
+  let j = i + 1;
+  while (j < t.length) {
+    const c = t.charAt(j);
+    if (c === '\\') {
+      const n = t.charAt(j + 1);
+      if (n === 'u') { out += String.fromCharCode(parseInt(t.substr(j + 2, 4), 16)); j += 6; continue; }
+      out += ESC[n] !== undefined ? ESC[n] : n;
+      j += 2;
+      continue;
+    }
+    if (c === '"') return out;
+    out += c;
+    j++;
+  }
+  return out;
+}
+
+function stringAfter(re, text) {
+  const m = re.exec(text);
+  if (!m) return '';
+  return readJsonString(text, m.index + m[0].length - 1);
+}
+
+function parseFeedLoose(text) {
+  const m = text.match(/"entry"\s*:\s*\[/);
+  if (!m) return [];
+  const parts = splitObjects(text, m.index + m[0].length);
+  const entries = [];
+  for (const part of parts) {
+    const title = stringAfter(/"title"\s*:\s*\{[^{}]*?"\$t"\s*:\s*"/, part);
+    const content = stringAfter(/"content"\s*:\s*\{[^{}]*?"\$t"\s*:\s*"/, part);
+    const pub = stringAfter(/"published"\s*:\s*\{\s*"\$t"\s*:\s*"/, part);
+    const cats = [];
+    const cre = /"term"\s*:\s*"((?:[^"\\]|\\.)*)"/g;
+    let cm;
+    while ((cm = cre.exec(part)) !== null) cats.push({ term: cm[1].replace(/\\(.)/g, '$1') });
+    let href = '';
+    const lre = /\{[^{}]*"rel"\s*:\s*"alternate"[^{}]*\}/.exec(part);
+    if (lre) {
+      const hm = /"href"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(lre[0]);
+      if (hm) href = hm[1].replace(/\\\//g, '/');
+    }
+    if (!title && !content) continue;
+    entries.push({
+      title: { $t: title },
+      content: { $t: content },
+      published: { $t: pub },
+      category: cats,
+      link: [{ rel: 'alternate', href: href }]
+    });
+  }
+  return entries;
+}
+
+// Mengambil entri feed Blogger. Mencoba JSON biasa, JSONP, lalu pembaca toleran.
+async function feedEntries(urlNoAlt) {
   const sep = urlNoAlt.indexOf('?') >= 0 ? '&' : '?';
-  let err1 = '';
-  try {
-    return parseJson(await getText(urlNoAlt + sep + 'alt=json'), urlNoAlt);
-  } catch (e1) {
-    err1 = String((e1 && e1.message) || e1);
+  const urls = [urlNoAlt + sep + 'alt=json', urlNoAlt + sep + 'alt=json-in-script&callback=cb'];
+  let lastErr = '';
+  for (const u of urls) {
+    let text = '';
+    try {
+      text = await getText(u);
+    } catch (e) {
+      lastErr = String((e && e.message) || e).substring(0, 40);
+      continue;
+    }
+    let json = null;
+    try { json = parseJson(text, u); } catch (e) { json = null; }
+    if (json) return (json.feed && json.feed.entry) || [];
+    const loose = parseFeedLoose(text);
+    if (loose.length) return loose;
+    lastErr = 'len=' + text.length + ' awal=' + text.substring(0, 40).replace(/\s+/g, ' ');
   }
-  try {
-    return parseJson(await getText(urlNoAlt + sep + 'alt=json-in-script&callback=cb'), urlNoAlt);
-  } catch (e2) {
-    throw new Error(err1.substring(0, 90));
-  }
+  throw new Error(lastErr);
 }
 
 async function fetchFeed(blog, query) {
-  const json = await blogJson(blog + '/feeds/posts/default?max-results=500&q=' + encodeURIComponent(query));
-  return (json.feed && json.feed.entry) || [];
+  return await feedEntries(blog + '/feeds/posts/default?max-results=500&q=' + encodeURIComponent(query));
 }
 
 function entryUrl(e) {
@@ -229,8 +294,7 @@ function htmlToText(h) {
 }
 
 async function fetchLabelFeed(blog, label) {
-  const json = await blogJson(blog + '/feeds/posts/default/-/' + encodeURIComponent(label) + '?max-results=500');
-  return (json.feed && json.feed.entry) || [];
+  return await feedEntries(blog + '/feeds/posts/default/-/' + encodeURIComponent(label) + '?max-results=500');
 }
 
 function latinNames(m) {
@@ -260,7 +324,7 @@ async function findChapterEntries(m) {
         log.push(host + ' label "' + name.substring(0, 30) + '": ' + list.length);
         if (list.length) return { entries: list, blog: blog, log: log };
       } catch (err) {
-        log.push(host + ' label gagal: ' + String(err.message || err).substring(0, 60));
+        log.push(host + ' label gagal: ' + String(err.message || err).substring(0, 170));
       }
     }
     for (const name of names) {
@@ -269,7 +333,7 @@ async function findChapterEntries(m) {
         log.push(host + ' cari "' + name.substring(0, 30) + '": ' + found.length);
         if (found.length) return { entries: found, blog: blog, log: log };
       } catch (err) {
-        log.push(host + ' cari gagal: ' + String(err.message || err).substring(0, 60));
+        log.push(host + ' cari gagal: ' + String(err.message || err).substring(0, 170));
       }
     }
   }
@@ -337,9 +401,11 @@ var KonmikExtension = {
     chapters.sort((a, b) => b._n - a._n); // terbaru di atas
     chapters.forEach((c) => { delete c._n; });
 
-    let description = htmlToText(m.desc) || 'Tidak ada deskripsi.';
-    if (!chapters.length) {
-      description = '[Info: chapter tidak ditemukan. ' + found.log.join(' | ') + ']\n\n' + description;
+    const description = htmlToText(m.desc) || 'Tidak ada deskripsi.';
+    if (!chapters.length && Number(m.chapterCount) > 0) {
+      const info = 'Chapter tidak ditemukan. ' + found.log.join(' | ');
+      const ep = 'debug:' + encodeURIComponent(info);
+      chapters.push({ id: ep, title: 'Chapter tidak ditemukan (ketuk untuk detail)', endpoint: ep, date: '-' });
     }
 
     const genres = Array.isArray(m.genres) ? m.genres.slice() : [];
@@ -357,6 +423,7 @@ var KonmikExtension = {
   },
 
   async getChapterImages(endpoint) {
+    if (endpoint.indexOf('debug:') === 0) throw new Error(decodeURIComponent(endpoint.substring(6)));
     // endpoint: <urlPost>#<judulChapter>@<blogYangDipakai>
     const at = endpoint.lastIndexOf('@');
     const hash = endpoint.indexOf('#');
@@ -371,13 +438,12 @@ var KonmikExtension = {
     for (const blog of blogs) {
       try {
         // 1) Ambil langsung lewat path postingan
-        const json = await blogJson(blog + '/feeds/posts/default?path=' + encodeURIComponent(path));
-        const direct = json.feed && json.feed.entry && json.feed.entry[0];
+        const direct = (await feedEntries(blog + '/feeds/posts/default?path=' + encodeURIComponent(path)))[0];
         if (direct && direct.content) { content = direct.content.$t; break; }
       } catch (err) { /* lanjut */ }
       try {
         // 2) Cadangan: cari lewat judul chapter
-        const list = await fetchFeed(blog, title);
+        const list = await fetchFeed(blog, title, true);
         const hit = list.find((e) => norm(e.title && e.title.$t) === norm(title)) || null;
         if (hit && hit.content) { content = hit.content.$t; break; }
       } catch (err) { /* lanjut */ }
