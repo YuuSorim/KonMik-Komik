@@ -15,7 +15,8 @@ const PAGE_SIZE = 24;
 const HEADERS = {
   'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36',
   'Referer': SITE + '/',
-  'Accept': 'application/json, text/plain, */*'
+  'Accept': 'application/json, text/plain, */*',
+  'Accept-Encoding': 'gzip, identity'
 };
 
 // Judul bertag konten seksual yang melibatkan anak disembunyikan dan tidak dapat dibuka.
@@ -30,14 +31,15 @@ async function getText(url) {
   return await res.text();
 }
 
-function parseJson(text) {
+function parseJson(text, url) {
   let t = (text || '').trim();
-  if (t.charAt(0) !== '{' && t.charAt(0) !== '[') {
-    const a = t.indexOf('(');
-    const b = t.lastIndexOf(')');
-    if (a >= 0 && b > a) t = t.substring(a + 1, b); // buang pembungkus JSONP
+  const jsonp = t.match(/^[\w$.]+\(([\s\S]*)\);?$/);
+  if (jsonp) t = jsonp[1]; // buang pembungkus JSONP
+  try {
+    return JSON.parse(t);
+  } catch (err) {
+    throw new Error('Respons bukan JSON valid (' + (url || '') + ', ' + t.length + ' karakter). Awal isi: ' + t.substring(0, 120).replace(/\s+/g, ' '));
   }
-  return JSON.parse(t);
 }
 
 function norm(s) {
@@ -80,7 +82,7 @@ function extractItems(json) {
 async function loadCatalog() {
   const now = Date.now();
   if (_catalog && now - _catalogAt < 60000) return _catalog;
-  const json = parseJson(await getText(SITE + '/api/catalog/metadata'));
+  const json = parseJson(await getText(SITE + '/api/catalog/metadata'), SITE + '/api/catalog/metadata');
   const seen = {};
   const list = [];
   for (const m of extractItems(json)) {
