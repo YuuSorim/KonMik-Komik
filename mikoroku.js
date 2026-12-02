@@ -1,7 +1,7 @@
 // ID: ext_mikoroku
 // NAME: Mikoroku
 // TYPE: comic
-// VERSION: 1.0.1
+// VERSION: 1.0.2
 // COLOR: #9D1018
 // ICON: https://www.google.com/s2/favicons?domain=mikoroku.com&sz=64
 // REFERER: https://mikoroku.com/
@@ -171,9 +171,24 @@ function chapterNumber(title) {
   return m ? parseFloat(m[1]) : -1;
 }
 
+// Membaca feed Blogger: coba JSON biasa, lalu format JSONP seperti yang dipakai situs
+async function blogJson(urlNoAlt) {
+  const sep = urlNoAlt.indexOf('?') >= 0 ? '&' : '?';
+  let err1 = '';
+  try {
+    return parseJson(await getText(urlNoAlt + sep + 'alt=json'), urlNoAlt);
+  } catch (e1) {
+    err1 = String((e1 && e1.message) || e1);
+  }
+  try {
+    return parseJson(await getText(urlNoAlt + sep + 'alt=json-in-script&callback=cb'), urlNoAlt);
+  } catch (e2) {
+    throw new Error(err1.substring(0, 90));
+  }
+}
+
 async function fetchFeed(blog, query) {
-  const url = blog + '/feeds/posts/default?alt=json&max-results=500&q=' + encodeURIComponent(query);
-  const json = parseJson(await getText(url));
+  const json = await blogJson(blog + '/feeds/posts/default?max-results=500&q=' + encodeURIComponent(query));
   return (json.feed && json.feed.entry) || [];
 }
 
@@ -214,8 +229,7 @@ function htmlToText(h) {
 }
 
 async function fetchLabelFeed(blog, label) {
-  const url = blog + '/feeds/posts/default/-/' + encodeURIComponent(label) + '?alt=json&max-results=500';
-  const json = parseJson(await getText(url), url);
+  const json = await blogJson(blog + '/feeds/posts/default/-/' + encodeURIComponent(label) + '?max-results=500');
   return (json.feed && json.feed.entry) || [];
 }
 
@@ -325,7 +339,7 @@ var KonmikExtension = {
 
     let description = htmlToText(m.desc) || 'Tidak ada deskripsi.';
     if (!chapters.length) {
-      description += '\n\n[Info: chapter tidak ditemukan. ' + found.log.join(' | ') + ']';
+      description = '[Info: chapter tidak ditemukan. ' + found.log.join(' | ') + ']\n\n' + description;
     }
 
     const genres = Array.isArray(m.genres) ? m.genres.slice() : [];
@@ -357,7 +371,7 @@ var KonmikExtension = {
     for (const blog of blogs) {
       try {
         // 1) Ambil langsung lewat path postingan
-        const json = parseJson(await getText(blog + '/feeds/posts/default?alt=json&path=' + encodeURIComponent(path)));
+        const json = await blogJson(blog + '/feeds/posts/default?path=' + encodeURIComponent(path));
         const direct = json.feed && json.feed.entry && json.feed.entry[0];
         if (direct && direct.content) { content = direct.content.$t; break; }
       } catch (err) { /* lanjut */ }
