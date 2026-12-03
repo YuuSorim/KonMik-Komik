@@ -1,7 +1,7 @@
 // ID: ext_mikoroku
 // NAME: Mikoroku
 // TYPE: comic
-// VERSION: 1.0.6
+// VERSION: 1.0.7
 // COLOR: #9D1018
 // ICON: https://www.google.com/s2/favicons?domain=mikoroku.com&sz=64
 // REFERER: https://mikoroku.com/
@@ -206,7 +206,8 @@ function stringAfter(re, text) {
 }
 
 function parseFeedLoose(text) {
-  const m = text.match(/"entry"\s*:\s*\[/);
+  let m = text.match(/"entry"\s*:\s*\[/);
+  if (!m) m = text.match(/"entry"\s*:\s*(?=\{)/); // feed postingan tunggal
   if (!m) return [];
   const parts = splitObjects(text, m.index + m[0].length);
   const entries = [];
@@ -251,7 +252,11 @@ async function feedEntries(urlNoAlt) {
     }
     let json = null;
     try { json = parseJson(text, u); } catch (e) { json = null; }
-    if (json) return (json.feed && json.feed.entry) || [];
+    if (json) {
+      if (json.feed && json.feed.entry) return json.feed.entry;
+      if (json.entry) return Array.isArray(json.entry) ? json.entry : [json.entry];
+      return [];
+    }
     const loose = parseFeedLoose(text);
     if (loose.length) return loose;
     lastErr = 'len=' + text.length + ' awal=' + text.substring(0, 40).replace(/\s+/g, ' ');
@@ -500,27 +505,45 @@ var KonmikExtension = {
     const blogs = blogUsed ? [blogUsed].concat(BLOGS.filter((b) => b !== blogUsed)) : BLOGS;
     const path = postUrl.replace(/^https?:\/\/[^/]+/i, '');
 
-    let content = '';
+    // Kumpulkan semua kandidat postingan (bisa ada judul ganda), lalu pilih yang gambarnya terbanyak
+    let best = [];
+    const notes = [];
     for (const blog of blogs) {
+      const host = blog.replace(/^https?:\/\/(www\.)?/, '');
+      const cands = [];
       try {
-        // 1) Ambil langsung lewat path postingan
-        const direct = (await feedEntries(blog + '/feeds/posts/default?path=' + encodeURIComponent(path)))[0];
-        if (direct && direct.content) { content = direct.content.$t; break; }
+        (await feedEntries(blog + '/feeds/posts/default?path=' + encodeURIComponent(path))).forEach((e) => cands.push(e));
       } catch (err) { /* lanjut */ }
       try {
-        // 2) Cadangan: cari lewat judul chapter
-        const list = await fetchFeed(blog, title, true);
-        const hit = list.find((e) => norm(e.title && e.title.$t) === norm(title)) || null;
-        if (hit && hit.content) { content = hit.content.$t; break; }
+        const list = await fetchFeed(blog, title);
+        list.forEach((e) => {
+          if (entryUrl(e) === postUrl || norm(e.title && e.title.$t) === norm(title)) cands.push(e);
+        });
       } catch (err) { /* lanjut */ }
-    }
-    if (!content) throw new Error('Isi chapter tidak ditemukan di blog (' + title + ')');
 
-    const images = extractImages(content);
-    if (!images.length) {
-      const head = content.replace(/\s+/g, ' ').substring(0, 220);
-      throw new Error('Tidak ada gambar di isi chapter "' + title + '" (' + content.length + ' karakter). Awal isi: ' + head);
+      for (const e of cands) {
+        const content = (e.content && e.content.$t) || '';
+        const imgs = extractImages(content);
+        notes.push(host + ' ' + content.length + ' krk/' + imgs.length + ' gbr');
+        if (imgs.length > best.length) best = imgs;
+      }
+      if (best.length) return best;
     }
-    return images;
+
+    // Cadangan terakhir: baca halaman postingannya langsung
+    try {
+      const page = await getText(postUrl);
+      let i = page.search(/post-body/i);
+      if (i < 0) i = 0;
+      let j = page.search(/post-footer/i);
+      if (j < i) j = Math.min(page.length, i + 400000);
+      const imgs = extractImages(page.substring(i, j));
+      notes.push('halaman ' + page.length + ' krk/' + imgs.length + ' gbr');
+      if (imgs.length) return imgs;
+    } catch (err) {
+      notes.push('halaman gagal: ' + String((err && err.message) || err).substring(0, 40));
+    }
+
+    throw new Error('Tidak ada gambar di chapter "' + title + '". Dicoba: ' + (notes.join(' | ') || 'tidak ada postingan ditemukan'));
   }
 };
