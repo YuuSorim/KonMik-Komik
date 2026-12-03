@@ -1,7 +1,7 @@
 // ID: ext_mikoroku
 // NAME: Mikoroku
 // TYPE: comic
-// VERSION: 1.0.7
+// VERSION: 1.0.8
 // COLOR: #9D1018
 // ICON: https://www.google.com/s2/favicons?domain=mikoroku.com&sz=64
 // REFERER: https://mikoroku.com/
@@ -26,9 +26,22 @@ let _catalog = null;
 let _catalogAt = 0;
 
 async function getText(url) {
-  const res = await fetch(url, { headers: HEADERS });
-  if (!res.ok) throw new Error('HTTP ' + res.status);
-  return await res.text();
+  const run = async () => {
+    const res = await fetch(url, { headers: HEADERS });
+    if (!res.ok) throw new Error('HTTP ' + res.status + ' ' + url);
+    return await res.text();
+  };
+  if (typeof setTimeout !== 'function') return await run();
+  return await new Promise((resolve, reject) => {
+    let done = false;
+    const timer = setTimeout(() => {
+      if (!done) { done = true; reject(new Error('Waktu habis (20 dtk): ' + url.substring(0, 60))); }
+    }, 20000);
+    run().then(
+      (v) => { if (!done) { done = true; clearTimeout(timer); resolve(v); } },
+      (e) => { if (!done) { done = true; clearTimeout(timer); reject(e); } }
+    );
+  });
 }
 
 function parseJson(text, url) {
@@ -513,13 +526,18 @@ var KonmikExtension = {
       const cands = [];
       try {
         (await feedEntries(blog + '/feeds/posts/default?path=' + encodeURIComponent(path))).forEach((e) => cands.push(e));
-      } catch (err) { /* lanjut */ }
+      } catch (err) {
+        notes.push(host + ' path: ' + String((err && err.message) || err).substring(0, 45));
+      }
       try {
         const list = await fetchFeed(blog, title);
         list.forEach((e) => {
           if (entryUrl(e) === postUrl || norm(e.title && e.title.$t) === norm(title)) cands.push(e);
         });
-      } catch (err) { /* lanjut */ }
+      } catch (err) {
+        notes.push(host + ' cari: ' + String((err && err.message) || err).substring(0, 45));
+      }
+      if (!cands.length) notes.push(host + ' 0 postingan');
 
       for (const e of cands) {
         const content = (e.content && e.content.$t) || '';
@@ -528,20 +546,6 @@ var KonmikExtension = {
         if (imgs.length > best.length) best = imgs;
       }
       if (best.length) return best;
-    }
-
-    // Cadangan terakhir: baca halaman postingannya langsung
-    try {
-      const page = await getText(postUrl);
-      let i = page.search(/post-body/i);
-      if (i < 0) i = 0;
-      let j = page.search(/post-footer/i);
-      if (j < i) j = Math.min(page.length, i + 400000);
-      const imgs = extractImages(page.substring(i, j));
-      notes.push('halaman ' + page.length + ' krk/' + imgs.length + ' gbr');
-      if (imgs.length) return imgs;
-    } catch (err) {
-      notes.push('halaman gagal: ' + String((err && err.message) || err).substring(0, 40));
     }
 
     throw new Error('Tidak ada gambar di chapter "' + title + '". Dicoba: ' + (notes.join(' | ') || 'tidak ada postingan ditemukan'));
