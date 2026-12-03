@@ -1,7 +1,7 @@
 // ID: ext_mikoroku
 // NAME: Mikoroku
 // TYPE: comic
-// VERSION: 1.0.8
+// VERSION: 1.0.9
 // COLOR: #9D1018
 // ICON: https://www.google.com/s2/favicons?domain=mikoroku.com&sz=64
 // REFERER: https://mikoroku.com/
@@ -26,22 +26,9 @@ let _catalog = null;
 let _catalogAt = 0;
 
 async function getText(url) {
-  const run = async () => {
-    const res = await fetch(url, { headers: HEADERS });
-    if (!res.ok) throw new Error('HTTP ' + res.status + ' ' + url);
-    return await res.text();
-  };
-  if (typeof setTimeout !== 'function') return await run();
-  return await new Promise((resolve, reject) => {
-    let done = false;
-    const timer = setTimeout(() => {
-      if (!done) { done = true; reject(new Error('Waktu habis (20 dtk): ' + url.substring(0, 60))); }
-    }, 20000);
-    run().then(
-      (v) => { if (!done) { done = true; clearTimeout(timer); resolve(v); } },
-      (e) => { if (!done) { done = true; clearTimeout(timer); reject(e); } }
-    );
-  });
+  const res = await fetch(url, { headers: HEADERS });
+  if (!res.ok) throw new Error('HTTP ' + res.status + ' ' + url);
+  return await res.text();
 }
 
 function parseJson(text, url) {
