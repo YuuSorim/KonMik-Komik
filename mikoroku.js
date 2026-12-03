@@ -1,7 +1,7 @@
 // ID: ext_mikoroku
 // NAME: Mikoroku
 // TYPE: comic
-// VERSION: 1.0.4
+// VERSION: 1.0.5
 // COLOR: #9D1018
 // ICON: https://www.google.com/s2/favicons?domain=mikoroku.com&sz=64
 // REFERER: https://mikoroku.com/
@@ -412,7 +412,7 @@ var KonmikExtension = {
     if (!chapters.length && Number(m.chapterCount) > 0) {
       const info = 'Chapter tidak ditemukan. ' + found.log.join(' | ');
       const ep = 'debug:' + encodeURIComponent(info);
-      chapters.push({ id: ep, title: 'Chapter tidak ditemukan (ketuk untuk detail)', endpoint: ep, date: '-' });
+      chapters.push({ id: ep, title: 'Belum ada chapter di sumber (ketuk untuk detail)', endpoint: ep, date: '-' });
     }
 
     const genres = Array.isArray(m.genres) ? m.genres.slice() : [];
