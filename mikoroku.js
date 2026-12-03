@@ -1,7 +1,7 @@
 // ID: ext_mikoroku
 // NAME: Mikoroku
 // TYPE: comic
-// VERSION: 1.0.5
+// VERSION: 1.0.6
 // COLOR: #9D1018
 // ICON: https://www.google.com/s2/favicons?domain=mikoroku.com&sz=64
 // REFERER: https://mikoroku.com/
@@ -347,6 +347,65 @@ async function findChapterEntries(m) {
   return { entries: [], blog: '', log: log };
 }
 
+const IMG_HOST = /(blogger\.googleusercontent\.com|googleusercontent\.com|bp\.blogspot\.com|ibb\.co|imgur\.com|postimg\.cc|catbox\.moe|githubusercontent\.com)/i;
+const IMG_EXT = /\.(jpe?g|png|webp|gif|avif)(\?|#|$)/i;
+
+function decodeEntities(h) {
+  return String(h)
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
+    .replace(/&#0?39;/g, "'").replace(/&amp;/g, '&');
+}
+
+function uniqueUrls(list) {
+  const out = [];
+  const seen = {};
+  for (const raw of list) {
+    const u = String(raw).replace(/&amp;/g, '&').trim();
+    if (u.indexOf('http') !== 0 || seen[u]) continue;
+    if (/(blank\.gif|spacer|pixel|favicon|\/s16\/|\/s32\/|\/s64\/)/i.test(u)) continue;
+    seen[u] = true;
+    out.push(u);
+  }
+  return out;
+}
+
+// Mengambil URL gambar dari isi postingan: tag <img> dulu, lalu cara cadangan
+function extractImages(content) {
+  let html = String(content || '');
+  if (html.indexOf('<') < 0 && html.indexOf('&lt;') >= 0) html = decodeEntities(html);
+
+  // 1) tag <img> (src, data-src, data-original, dll.)
+  const found = [];
+  const tagRe = /<img\b[^>]*>/gi;
+  let t;
+  while ((t = tagRe.exec(html)) !== null) {
+    const tag = t[0];
+    const m = tag.match(/\b(?:data-src|data-original|data-lazy-src|src)\s*=\s*["']?(https?:[^"'\s>]+)/i);
+    if (m) found.push(m[1]);
+  }
+  let imgs = uniqueUrls(found);
+  if (imgs.length) return imgs;
+
+  // 2) link <a href> yang mengarah ke gambar
+  const links = [];
+  const aRe = /\bhref\s*=\s*["'](https?:[^"']+)["']/gi;
+  let a;
+  while ((a = aRe.exec(html)) !== null) {
+    if (IMG_EXT.test(a[1]) || IMG_HOST.test(a[1])) links.push(a[1]);
+  }
+  imgs = uniqueUrls(links);
+  if (imgs.length) return imgs;
+
+  // 3) URL gambar polos di dalam teks
+  const plain = [];
+  const pRe = /https?:\/\/[^\s"'<>\\]+/gi;
+  let p;
+  while ((p = pRe.exec(html)) !== null) {
+    if (IMG_EXT.test(p[0]) || IMG_HOST.test(p[0])) plain.push(p[0]);
+  }
+  return uniqueUrls(plain);
+}
+
 var KonmikExtension = {
   async getList(page, query, filters) {
     page = page || 1;
@@ -455,17 +514,12 @@ var KonmikExtension = {
         if (hit && hit.content) { content = hit.content.$t; break; }
       } catch (err) { /* lanjut */ }
     }
-    if (!content) throw new Error('Gambar chapter tidak ditemukan');
+    if (!content) throw new Error('Isi chapter tidak ditemukan di blog (' + title + ')');
 
-    const images = [];
-    const seen = {};
-    const re = /<img[^>]+src=["']([^"']+)["']/gi;
-    let m;
-    while ((m = re.exec(content)) !== null) {
-      const u = m[1].replace(/&amp;/g, '&');
-      if (u.indexOf('http') !== 0 || seen[u]) continue;
-      seen[u] = true;
-      images.push(u);
+    const images = extractImages(content);
+    if (!images.length) {
+      const head = content.replace(/\s+/g, ' ').substring(0, 220);
+      throw new Error('Tidak ada gambar di isi chapter "' + title + '" (' + content.length + ' karakter). Awal isi: ' + head);
     }
     return images;
   }
