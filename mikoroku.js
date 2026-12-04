@@ -1,7 +1,7 @@
 // ID: ext_mikoroku
 // NAME: Mikoroku
 // TYPE: comic
-// VERSION: 1.0.9
+// VERSION: 1.1.1
 // COLOR: #9D1018
 // ICON: https://www.google.com/s2/favicons?domain=mikoroku.com&sz=64
 // REFERER: https://mikoroku.com/
@@ -49,6 +49,42 @@ function cleanJson(t) {
     .replace(/:\s*(NaN|-?Infinity|undefined)(?=\s*[,}\]])/g, ':null');
 }
 
+// Memperbaiki objek JSON yang tanda kutip di dalam teksnya sudah tidak ber-escape
+function repairQuotes(t) {
+  let out = '';
+  let inStr = false;
+  const n = t.length;
+  for (let i = 0; i < n; i++) {
+    const c = t.charAt(i);
+    if (!inStr) {
+      out += c;
+      if (c === '"') inStr = true;
+      continue;
+    }
+    if (c === '"') {
+      let k = i + 1;
+      while (k < n && /\s/.test(t.charAt(k))) k++;
+      const nx = t.charAt(k);
+      let closing = false;
+      if (nx === ':' || nx === '}' || nx === ']' || k >= n) closing = true;
+      else if (nx === ',') {
+        let q = k + 1;
+        while (q < n && /\s/.test(t.charAt(q))) q++;
+        const after = t.charAt(q);
+        closing = after === '"' || after === '{' || after === '[' || /[-\d]/.test(after) || t.substr(q, 4) === 'true' || t.substr(q, 5) === 'false' || t.substr(q, 4) === 'null';
+      }
+      if (closing) { out += '"'; inStr = false; } else out += '\\"';
+      continue;
+    }
+    if (c === '\\') { out += '\\\\'; continue; }
+    if (c === '\n') { out += '\\n'; continue; }
+    if (c === '\r') continue;
+    if (c === '\t') { out += ' '; continue; }
+    out += c;
+  }
+  return out;
+}
+
 function splitObjects(t, from) {
   const out = [];
   let depth = 0, inStr = false, esc = false, start = -1;
@@ -88,8 +124,12 @@ function parseCatalog(text, url) {
       try {
         manga.push(JSON.parse(cleanJson(part)));
       } catch (e4) {
-        bad++;
-        if (!firstErr) firstErr = String(e4) + ' :: ' + part.substring(0, 160);
+        try {
+          manga.push(JSON.parse(repairQuotes(part)));
+        } catch (e5) {
+          bad++;
+          if (!firstErr) firstErr = String(e5) + ' :: ' + part.substring(0, 160);
+        }
       }
     }
   }
@@ -178,60 +218,43 @@ function chapterNumber(title) {
 }
 
 // ---- Pembaca feed Blogger yang toleran (tidak bergantung pada JSON.parse) ----
-const ESC = { n: '\n', r: '\r', t: '\t', b: '\b', f: '\f', '/': '/', '\\': '\\', '"': '"' };
-
-function readJsonString(t, i) { // t.charAt(i) adalah tanda kutip pembuka
-  let out = '';
-  let j = i + 1;
-  while (j < t.length) {
-    const c = t.charAt(j);
-    if (c === '\\') {
-      const n = t.charAt(j + 1);
-      if (n === 'u') { out += String.fromCharCode(parseInt(t.substr(j + 2, 4), 16)); j += 6; continue; }
-      out += ESC[n] !== undefined ? ESC[n] : n;
-      j += 2;
-      continue;
-    }
-    if (c === '"') return out;
-    out += c;
-    j++;
-  }
-  return out;
+// Mengembalikan escape JSON ke bentuk aslinya (aman dijalankan pada teks yang sudah "terbuka")
+function unescapeLoose(t) {
+  return String(t)
+    .replace(/\\u([0-9a-fA-F]{4})/g, (x, h) => String.fromCharCode(parseInt(h, 16)))
+    .replace(/\\(["\/])/g, '$1')
+    .replace(/\\n/g, '\n');
 }
 
-function stringAfter(re, text) {
-  const m = re.exec(text);
-  if (!m) return '';
-  return readJsonString(text, m.index + m[0].length - 1);
-}
-
+// Pembaca feed yang tidak bergantung pada JSON: memotong teks per postingan lewat penanda ID Blogger.
+// Tetap bekerja walaupun aplikasi sudah membuka escape \" sehingga JSON menjadi tidak valid.
 function parseFeedLoose(text) {
-  let m = text.match(/"entry"\s*:\s*\[/);
-  if (!m) m = text.match(/"entry"\s*:\s*(?=\{)/); // feed postingan tunggal
-  if (!m) return [];
-  const parts = splitObjects(text, m.index + m[0].length);
+  const marks = [];
+  const idRe = /tag:blogger\.com,1999:blog-\d+\.post-\d+/g;
+  let im;
+  while ((im = idRe.exec(text)) !== null) marks.push(im.index);
   const entries = [];
-  for (const part of parts) {
-    const title = stringAfter(/"title"\s*:\s*\{[^{}]*?"\$t"\s*:\s*"/, part);
-    const content = stringAfter(/"content"\s*:\s*\{[^{}]*?"\$t"\s*:\s*"/, part);
-    const pub = stringAfter(/"published"\s*:\s*\{\s*"\$t"\s*:\s*"/, part);
+  for (let k = 0; k < marks.length; k++) {
+    const seg = text.substring(marks[k], k + 1 < marks.length ? marks[k + 1] : text.length);
+    const tm = seg.match(/"title"\s*:\s*\{[^{}]*?"\$t"\s*:\s*"([^"]*)"/);
+    const pm = seg.match(/"published"\s*:\s*\{\s*"\$t"\s*:\s*"([^"]*)"/);
     const cats = [];
-    const cre = /"term"\s*:\s*"((?:[^"\\]|\\.)*)"/g;
+    const cre = /"term"\s*:\s*"([^"]*)"/g;
     let cm;
-    while ((cm = cre.exec(part)) !== null) cats.push({ term: cm[1].replace(/\\(.)/g, '$1') });
+    while ((cm = cre.exec(seg)) !== null) cats.push({ term: unescapeLoose(cm[1]) });
     let href = '';
-    const lre = /\{[^{}]*"rel"\s*:\s*"alternate"[^{}]*\}/.exec(part);
+    const lre = seg.match(/\{[^{}]*"rel"\s*:\s*"alternate"[^{}]*\}/);
     if (lre) {
-      const hm = /"href"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(lre[0]);
-      if (hm) href = hm[1].replace(/\\\//g, '/');
+      const hm = lre[0].match(/"href"\s*:\s*"([^"]+)"/);
+      if (hm) href = unescapeLoose(hm[1]);
     }
-    if (!title && !content) continue;
+    if (!tm && !href) continue;
     entries.push({
-      title: { $t: title },
-      content: { $t: content },
-      published: { $t: pub },
+      title: { $t: tm ? unescapeLoose(tm[1]) : '' },
+      published: { $t: pm ? pm[1] : '' },
       category: cats,
-      link: [{ rel: 'alternate', href: href }]
+      link: [{ rel: 'alternate', href: href }],
+      content: { $t: unescapeLoose(seg) } // teks mentah satu postingan; gambar dibaca dari tag <img> di dalamnya
     });
   }
   return entries;
