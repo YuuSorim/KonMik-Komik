@@ -1,7 +1,7 @@
 // ID: ext_mikoroku
 // NAME: Mikoroku
 // TYPE: comic
-// VERSION: 1.1.1
+// VERSION: 1.1.2
 // COLOR: #9D1018
 // ICON: https://www.google.com/s2/favicons?domain=mikoroku.com&sz=64
 // REFERER: https://mikoroku.com/
@@ -497,9 +497,8 @@ var KonmikExtension = {
 
     const description = htmlToText(m.desc) || 'Tidak ada deskripsi.';
     if (!chapters.length && Number(m.chapterCount) > 0) {
-      const info = 'Chapter tidak ditemukan. ' + found.log.join(' | ');
-      const ep = 'debug:' + encodeURIComponent(info);
-      chapters.push({ id: ep, title: 'Belum ada chapter di sumber (ketuk untuk detail)', endpoint: ep, date: '-' });
+      const ep = 'kosong:' + encodeURIComponent(String(m.slug || m.id));
+      chapters.push({ id: ep, title: 'Belum ada chapter di sumber', endpoint: ep, date: '-' });
     }
 
     const genres = Array.isArray(m.genres) ? m.genres.slice() : [];
@@ -517,7 +516,7 @@ var KonmikExtension = {
   },
 
   async getChapterImages(endpoint) {
-    if (endpoint.indexOf('debug:') === 0) throw new Error(decodeURIComponent(endpoint.substring(6)));
+    if (endpoint.indexOf('kosong:') === 0) throw new Error('Komik ini belum memiliki chapter di sumber Mikoroku. Coba lagi nanti.');
     // endpoint: <urlPost>#<judulChapter>@<blogYangDipakai>
     const at = endpoint.lastIndexOf('@');
     const hash = endpoint.indexOf('#');
@@ -558,6 +557,6 @@ var KonmikExtension = {
       if (best.length) return best;
     }
 
-    throw new Error('Tidak ada gambar di chapter "' + title + '". Dicoba: ' + (notes.join(' | ') || 'tidak ada postingan ditemukan'));
+    throw new Error('Gambar chapter "' + title + '" belum tersedia di sumber. (' + (notes.join(' | ') || 'postingan tidak ditemukan') + ')');
   }
 };
