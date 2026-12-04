@@ -1,7 +1,7 @@
 // ID: ext_mikoroku
 // NAME: Mikoroku
 // TYPE: comic
-// VERSION: 1.1.2
+// VERSION: 1.3.0
 // COLOR: #9D1018
 // ICON: https://www.google.com/s2/favicons?domain=mikoroku.com&sz=64
 // REFERER: https://mikoroku.com/
@@ -19,11 +19,19 @@ const HEADERS = {
   'Accept-Encoding': 'gzip, identity'
 };
 
+// Firestore milik Mikoroku: chapter komik "github/firestore" disimpan di manga/<slug>/chapters.
+// Kunci di bawah adalah kunci web publik yang memang tertanam di kode situs Mikoroku.
+const FS_BASE = 'https://firestore.googleapis.com/v1/projects/mikoroku/databases/(default)/documents';
+const FS_KEY = 'AIzaSyAi8z8oGGNJSNe87UVWh3FagJZSy_uhuoI';
+const FS_LIST_TTL = 5 * 60 * 1000; // simpan daftar chapter 5 menit supaya hemat kuota baca
+
 // Judul bertag konten seksual yang melibatkan anak disembunyikan dan tidak dapat dibuka.
 const BLOCKED_TAGS = /\b(loli|lolicon|shota|shotacon|toddlercon|babycon)\b/i;
 
 let _catalog = null;
 let _catalogAt = 0;
+let _fsImages = {}; // endpoint "fs:..." -> daftar gambar
+let _fsList = {};   // slug -> { at, chapters }
 
 async function getText(url) {
   const res = await fetch(url, { headers: HEADERS });
@@ -434,6 +442,150 @@ function extractImages(content) {
   return uniqueUrls(plain);
 }
 
+// ---- Chapter dari Firestore (REST). Dibaca dengan regex, tanpa JSON.parse ----
+function fsError(reason, msg) {
+  const e = new Error(msg);
+  e.fsReason = reason;
+  return e;
+}
+
+async function fsFetch(path) {
+  const url = FS_BASE + path + (path.indexOf('?') >= 0 ? '&' : '?') + 'key=' + FS_KEY;
+  const res = await fetch(url, { headers: HEADERS });
+  if (res.status === 429) throw fsError('quota', 'Kuota baca Firestore habis (HTTP 429)');
+  if (res.status === 401 || res.status === 403) throw fsError('denied', 'Akses Firestore ditolak (HTTP ' + res.status + ')');
+  if (!res.ok) throw fsError('http', 'Firestore HTTP ' + res.status);
+  return await res.text();
+}
+
+function fsStr(seg, name) {
+  const m = seg.match(new RegExp('"' + name + '"\\s*:\\s*\\{\\s*"stringValue"\\s*:\\s*"([^"]*)"'));
+  return m ? unescapeLoose(m[1]).trim() : '';
+}
+
+function fsNum(seg, name) {
+  const m = seg.match(new RegExp('"' + name + '"\\s*:\\s*\\{\\s*"(?:integerValue|doubleValue)"\\s*:\\s*"?(-?[\\d.]+)"?'));
+  return m ? m[1] : '';
+}
+
+function fsTime(seg, name) {
+  const m = seg.match(new RegExp('"' + name + '"\\s*:\\s*\\{\\s*"(?:timestampValue|stringValue)"\\s*:\\s*"([^"]*)"'));
+  return m ? m[1] : '';
+}
+
+// URL gambar dari field berbentuk array (arrayValue) atau satu string berisi beberapa URL
+function fsUrls(seg, name) {
+  const out = [];
+  const at = seg.search(new RegExp('"' + name + '"\\s*:\\s*\\{'));
+  if (at < 0) return out;
+  const rest = seg.substring(at);
+  const open = rest.indexOf('[');
+  const strAt = rest.search(/"stringValue"/);
+  const re = /"stringValue"\s*:\s*"([^"]+)"/g;
+  let m;
+  if (open >= 0 && (strAt < 0 || open < strAt)) {
+    const close = rest.indexOf(']', open);
+    const region = rest.substring(open, close > open ? close : rest.length);
+    while ((m = re.exec(region)) !== null) {
+      unescapeLoose(m[1]).split(/[\s,]+/).forEach((u) => { if (u.indexOf('http') === 0) out.push(u); });
+    }
+  } else {
+    m = re.exec(rest.substring(0, 4000));
+    if (m) unescapeLoose(m[1]).split(/[\s,]+/).forEach((u) => { if (u.indexOf('http') === 0) out.push(u); });
+  }
+  return out;
+}
+
+// Memecah respons Firestore (daftar dokumen atau satu dokumen) menjadi chapter
+function parseFsChapters(text) {
+  const marks = [];
+  const re = /"name"\s*:\s*"[^"]*?\/documents\/manga\/([^"\/]+)\/chapters\/([^"\/]+)"/g;
+  let m;
+  while ((m = re.exec(text)) !== null) marks.push({ at: m.index, slug: m[1], id: m[2] });
+  const out = [];
+  for (let k = 0; k < marks.length; k++) {
+    const seg = text.substring(marks[k].at, k + 1 < marks.length ? marks[k + 1].at : text.length);
+    const id = marks[k].id;
+    const num = fsStr(seg, 'num') || fsNum(seg, 'num') || fsStr(seg, 'number') || fsNum(seg, 'number') || fsStr(seg, 'chapter');
+    let title = fsStr(seg, 'title') || fsStr(seg, 'label');
+    if (!title) title = 'Chapter ' + (num || id);
+    let n = parseFloat(num);
+    if (isNaN(n)) n = chapterNumber(title);
+    if (n < 0) { const idn = parseFloat(id); if (!isNaN(idn)) n = idn; }
+    const created = fsTime(seg, 'createdAt') || fsTime(seg, 'date') || ((seg.match(/"createTime"\s*:\s*"([^"]*)"/) || [])[1] || '');
+    const images = uniqueUrls(fsUrls(seg, 'images').concat(fsUrls(seg, 'pages')));
+    out.push({ slug: marks[k].slug, id: id, title: title, n: n, date: created, images: images });
+  }
+  return out;
+}
+
+// Membaca semua chapter komik dari Firestore (dengan cache 5 menit agar hemat kuota)
+async function fsChapters(m) {
+  const slugs = [String(m.slug || m.id)];
+  if (m.githubSlug && slugs.indexOf(String(m.githubSlug)) < 0) slugs.push(String(m.githubSlug));
+  let lastErr = null;
+  for (const slug of slugs) {
+    const cached = _fsList[slug];
+    if (cached && Date.now() - cached.at < FS_LIST_TTL) return cached.chapters;
+    try {
+      let items = [];
+      let token = '';
+      for (let page = 0; page < 6; page++) {
+        const text = await fsFetch('/manga/' + encodeURIComponent(slug) + '/chapters?pageSize=300' + (token ? '&pageToken=' + encodeURIComponent(token) : ''));
+        items = items.concat(parseFsChapters(text));
+        const nt = text.match(/"nextPageToken"\s*:\s*"([^"]+)"/);
+        if (!nt) break;
+        token = nt[1];
+      }
+      if (!items.length) continue;
+      items.sort((a, b) => b.n - a.n); // terbaru di atas
+      const chapters = items.map((c) => {
+        const endpoint = 'fs:' + slug + '/' + c.id;
+        _fsImages[endpoint] = c.images;
+        return { id: endpoint, title: c.title, endpoint: endpoint, date: fmtDate(c.date) };
+      });
+      _fsList[slug] = { at: Date.now(), chapters: chapters };
+      return chapters;
+    } catch (err) {
+      lastErr = err;
+      if (err && (err.fsReason === 'quota' || err.fsReason === 'denied')) throw err;
+    }
+  }
+  if (lastErr) throw lastErr;
+  return [];
+}
+
+// Mengubah hasil pencarian Blogger menjadi daftar chapter
+function bloggerChapters(found, m) {
+  const titleRe = new RegExp('^' + String(m.title).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*', 'i');
+  const seen = {};
+  const chapters = [];
+  for (const e of found.entries) {
+    const title = (e.title && e.title.$t) || 'Chapter';
+    const url = entryUrl(e);
+    if (!url || seen[url]) continue;
+    seen[url] = true;
+    const endpoint = url + '#' + encodeURIComponent(title) + '@' + encodeURIComponent(found.blog);
+    chapters.push({
+      id: endpoint,
+      title: shortTitle(title, titleRe),
+      endpoint: endpoint,
+      date: fmtDate(e.published && e.published.$t),
+      _n: chapterNumber(title)
+    });
+  }
+  chapters.sort((a, b) => b._n - a._n); // terbaru di atas
+  chapters.forEach((c) => { delete c._n; });
+  return chapters;
+}
+
+const EMPTY_MESSAGES = {
+  quota: 'Kuota baca sumber Mikoroku (Firestore) sedang habis. Coba lagi nanti (kuota harian biasanya reset sekitar tengah hari WIB).',
+  denied: 'Akses ke sumber chapter Mikoroku ditolak. Sumber mungkin mengubah aturan aksesnya.',
+  http: 'Sumber chapter Mikoroku sedang bermasalah. Coba lagi nanti.',
+  none: 'Komik ini belum memiliki chapter di sumber Mikoroku. Coba lagi nanti.'
+};
+
 var KonmikExtension = {
   async getList(page, query, filters) {
     page = page || 1;
@@ -474,31 +626,27 @@ var KonmikExtension = {
     const m = catalog.find((x) => (x.slug || x.id) === slug || x.githubSlug === slug);
     if (!m) throw new Error('Komik tidak ditemukan atau disembunyikan');
 
-    const found = await findChapterEntries(m);
-    const titleRe = new RegExp('^' + String(m.title).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*', 'i');
-    const seen = {};
-    const chapters = [];
-    for (const e of found.entries) {
-      const title = (e.title && e.title.$t) || 'Chapter';
-      const url = entryUrl(e);
-      if (!url || seen[url]) continue;
-      seen[url] = true;
-      const endpoint = url + '#' + encodeURIComponent(title) + '@' + encodeURIComponent(found.blog);
-      chapters.push({
-        id: endpoint,
-        title: shortTitle(title, titleRe),
-        endpoint: endpoint,
-        date: fmtDate(e.published && e.published.$t),
-        _n: chapterNumber(title)
-      });
+    const hasChapters = Number(m.chapterCount) > 0 || m.source === 'firestore';
+    const fsFirst = m.source === 'firestore';
+    let chapters = [];
+    let reason = 'none';
+
+    // Komik berstatus "firestore" langsung dibaca dari Firestore; lainnya Blogger dulu (tanpa kuota)
+    if (!fsFirst) chapters = bloggerChapters(await findChapterEntries(m), m);
+    if (!chapters.length && hasChapters) {
+      try {
+        chapters = await fsChapters(m);
+      } catch (err) {
+        reason = (err && err.fsReason) || 'http';
+      }
     }
-    chapters.sort((a, b) => b._n - a._n); // terbaru di atas
-    chapters.forEach((c) => { delete c._n; });
+    if (!chapters.length && fsFirst) chapters = bloggerChapters(await findChapterEntries(m), m);
 
     const description = htmlToText(m.desc) || 'Tidak ada deskripsi.';
     if (!chapters.length && Number(m.chapterCount) > 0) {
-      const ep = 'kosong:' + encodeURIComponent(String(m.slug || m.id));
-      chapters.push({ id: ep, title: 'Belum ada chapter di sumber', endpoint: ep, date: '-' });
+      const ep = 'kosong:' + reason + ':' + encodeURIComponent(String(m.slug || m.id));
+      const label = reason === 'quota' ? 'Sumber sedang penuh (kuota habis), coba lagi nanti' : 'Belum ada chapter di sumber';
+      chapters.push({ id: ep, title: label, endpoint: ep, date: '-' });
     }
 
     const genres = Array.isArray(m.genres) ? m.genres.slice() : [];
@@ -516,8 +664,33 @@ var KonmikExtension = {
   },
 
   async getChapterImages(endpoint) {
-    if (endpoint.indexOf('kosong:') === 0) throw new Error('Komik ini belum memiliki chapter di sumber Mikoroku. Coba lagi nanti.');
-    // endpoint: <urlPost>#<judulChapter>@<blogYangDipakai>
+    if (endpoint.indexOf('kosong:') === 0) {
+      const reason = endpoint.split(':')[1] || 'none';
+      throw new Error(EMPTY_MESSAGES[reason] || EMPTY_MESSAGES.none);
+    }
+
+    // Chapter dari Firestore: fs:<slug>/<idDokumen>
+    if (endpoint.indexOf('fs:') === 0) {
+      const cached = _fsImages[endpoint];
+      if (cached && cached.length) return cached;
+      const rest = endpoint.substring(3);
+      const cut = rest.indexOf('/');
+      const fsSlug = rest.substring(0, cut);
+      const docId = rest.substring(cut + 1);
+      let text;
+      try {
+        text = await fsFetch('/manga/' + encodeURIComponent(fsSlug) + '/chapters/' + encodeURIComponent(docId));
+      } catch (err) {
+        throw new Error(EMPTY_MESSAGES[(err && err.fsReason) || 'http'] || EMPTY_MESSAGES.http);
+      }
+      const docs = parseFsChapters(text);
+      const imgs = docs.length ? docs[0].images : [];
+      if (!imgs.length) throw new Error('Chapter ini belum memiliki gambar di sumber Mikoroku.');
+      _fsImages[endpoint] = imgs;
+      return imgs;
+    }
+
+    // endpoint Blogger: <urlPost>#<judulChapter>@<blogYangDipakai>
     const at = endpoint.lastIndexOf('@');
     const hash = endpoint.indexOf('#');
     const postUrl = endpoint.substring(0, hash >= 0 ? hash : endpoint.length);
