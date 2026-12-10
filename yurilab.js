@@ -1,7 +1,7 @@
 // ID: ext_yurilab
 // NAME: YuriLabs (ID)
 // TYPE: comic
-// VERSION: 1.0.2
+// VERSION: 1.0.3
 // COLOR: #E85D9A
 // ICON: https://yurilab.top/wp-content/uploads/2025/02/cropped-Illustration16-scaled-1-192x192.png
 // REFERER: https://yurilab.top/
@@ -189,8 +189,36 @@ function withTimeout(promise, ms, label) {
     });
 }
 
+// Saat Timeout, coba beberapa alamat lain dari situs yang sama supaya pesan error menunjukkan
+// bagian mana yang tersangkut (http / https / www / API)
+async function probe() {
+    const targets = [
+        ['http', 'http://yurilab.top/robots.txt'],
+        ['https', 'https://yurilab.top/robots.txt'],
+        ['www', 'https://www.yurilab.top/robots.txt'],
+        ['api', 'https://yurilab.top/wp-json/'],
+    ];
+    const out = await Promise.all(targets.map(async t => {
+        try {
+            const r = await withTimeout(fetch(t[1], { headers }), 8000, t[1]);
+            return t[0] + '=' + r.status;
+        } catch (e) {
+            return t[0] + '=' + (String(e.message).indexOf('Timeout') === 0 ? 'timeout' : String(e.message).slice(0, 30));
+        }
+    }));
+    return out.join(' ');
+}
+
 async function fetchHtml(url) {
-    const res = await withTimeout(fetch(url, { headers }), 40000, url);
+    let res;
+    try {
+        res = await withTimeout(fetch(url, { headers }), 40000, url);
+    } catch (e) {
+        if (String(e.message).indexOf('Timeout') === 0) {
+            throw new Error(e.message + ' || tes: ' + (await probe()));
+        }
+        throw e;
+    }
     if (!res.ok) throw new Error('HTTP ' + res.status + ' - ' + url);
     return await withTimeout(res.text(), 40000, url);
 }
