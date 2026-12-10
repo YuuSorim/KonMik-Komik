@@ -1,7 +1,7 @@
 // ID: ext_komikcast_debug
 // NAME: Komikcast DEBUG
 // TYPE: comic
-// VERSION: 0.0.1
+// VERSION: 0.0.2
 // COLOR: #FF6D00
 // ICON: https://komikcast.top/favicon-48.png?v=kc3
 // REFERER: https://komikcast.top/
@@ -20,7 +20,7 @@ function card(title) {
 function withTimeout(promise, ms) {
     if (typeof setTimeout !== 'function') return promise;
     return new Promise(function (resolve, reject) {
-        const t = setTimeout(function () { reject(new Error('TIMEOUT ' + (ms / 1000) + ' detik')); }, ms);
+        const t = setTimeout(function () { reject(new Error('TIMEOUT ' + (ms / 1000) + 's')); }, ms);
         promise.then(function (v) { clearTimeout(t); resolve(v); }, function (e) { clearTimeout(t); reject(e); });
     });
 }
@@ -28,8 +28,8 @@ function withTimeout(promise, ms) {
 async function probe(label, url, opts) {
     const t0 = Date.now();
     try {
-        const res = await withTimeout(fetch(url, opts), 20000);
-        const text = await withTimeout(res.text(), 20000);
+        const res = await withTimeout(fetch(url, opts), 12000);
+        const text = await withTimeout(res.text(), 12000);
         const cards = (text.match(/class="card card-hover/g) || []).length;
         const title = ((text.match(/<title[^>]*>([\s\S]*?)<\/title>/i) || [0, ''])[1] || '').replace(/\s+/g, ' ').trim().slice(0, 40);
         return label + ': HTTP ' + res.status + ' | ' + text.length + ' byte | ' + cards + ' kartu | ' + (Date.now() - t0) + 'ms | ' + title;
@@ -50,10 +50,27 @@ var KonmikExtension = {
             env.push(card('Ketik "tes" di kolom cari untuk uji koneksi'));
             return { manga_list: env };
         }
-        const out = [];
-        out.push(card(await probe('UJI1 tanpa header', URL_LIST, undefined)));
-        out.push(card(await probe('UJI2 dengan header', URL_LIST, { headers: { 'User-Agent': UA, 'Referer': 'https://komikcast.top/' } })));
-        out.push(card(await probe('UJI3 beranda', 'https://komikcast.top/', { headers: { 'User-Agent': UA } })));
+        const BR = {
+            'User-Agent': UA,
+            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+            'Accept-Language': 'id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7',
+            'Accept-Encoding': 'gzip, deflate',
+            'Upgrade-Insecure-Requests': '1',
+            'Sec-Fetch-Dest': 'document',
+            'Sec-Fetch-Mode': 'navigate',
+            'Sec-Fetch-Site': 'none',
+            'Sec-Fetch-User': '?1',
+        };
+        const tests = [
+            probe('A header lengkap', 'https://komikcast.top/', { headers: BR }),
+            probe('B www', 'https://www.komikcast.top/', { headers: BR }),
+            probe('C http', 'http://komikcast.top/', { headers: BR }),
+            probe('D /feed', 'https://komikcast.top/feed', { headers: BR }),
+            probe('E pembanding example.com', 'https://example.com/', undefined),
+            probe('F pembanding mgkomik', 'https://web1.mgkomik.cc/', undefined),
+        ];
+        const res = await Promise.all(tests);
+        const out = res.map(function (t) { return card(t); });
         return { manga_list: out.concat(env) };
     },
     async getDetail(id) {
