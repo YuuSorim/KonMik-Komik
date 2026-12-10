@@ -1,7 +1,7 @@
 // ID: ext_komikcast
 // NAME: Komikcast
 // TYPE: comic
-// VERSION: 1.0.0
+// VERSION: 1.0.1
 // COLOR: #085CD8
 // ICON: https://komikcast.top/favicon-48.png?v=kc3
 // REFERER: https://komikcast.top/
@@ -22,6 +22,13 @@ async function fetchText(url) {
     const res = await fetch(url, { headers: HEADERS });
     if (!res.ok) throw new Error('HTTP ' + res.status + ' untuk ' + url);
     return await res.text();
+}
+
+// Ringkasan isi halaman untuk pesan error (judul + potongan teks)
+function snippet(html) {
+    const title = strip(pick(/<title[^>]*>([\s\S]*?)<\/title>/i, html));
+    const body = strip((html || '').replace(/<script[\s\S]*?<\/script>/gi, '').replace(/<style[\s\S]*?<\/style>/gi, '')).substring(0, 140);
+    return '[' + (html || '').length + ' byte] judul="' + title + '" isi="' + body + '"';
 }
 
 function decode(s) {
@@ -152,7 +159,11 @@ var KonmikExtension = {
             if (page > 1) return { manga_list: [] };
             throw e;
         }
-        return { manga_list: parseCards(html) };
+        const cards = parseCards(html);
+        if (cards.length === 0 && page === 1 && !(query && String(query).trim())) {
+            throw new Error('Komikcast: daftar komik tidak ditemukan di halaman. ' + snippet(html));
+        }
+        return { manga_list: cards };
     },
 
     // Detail komik + daftar chapter (terbaru di atas)
