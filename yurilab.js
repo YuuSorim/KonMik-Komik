@@ -1,7 +1,7 @@
 // ID: ext_yurilab
 // NAME: YuriLabs (ID)
 // TYPE: comic
-// VERSION: 1.0.0
+// VERSION: 1.0.1
 // COLOR: #E85D9A
 // ICON: https://yurilab.top/wp-content/uploads/2025/02/cropped-Illustration16-scaled-1-192x192.png
 // REFERER: https://yurilab.top/
@@ -165,10 +165,19 @@ function decryptChapterData(cd, password) {
     return bytesToStr(aesCbcDecrypt(b64ToBytes(cd.ct), d.slice(0, 32), d.slice(32, 48)));
 }
 
+// Batas waktu supaya app menampilkan pesan error, bukan loading tanpa akhir
+function withTimeout(promise, ms, label) {
+    if (typeof setTimeout !== 'function') return promise;
+    return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('Timeout ' + Math.round(ms / 1000) + ' detik: ' + label)), ms);
+        promise.then(v => { clearTimeout(timer); resolve(v); }, e => { clearTimeout(timer); reject(e); });
+    });
+}
+
 async function fetchHtml(url) {
-    const res = await fetch(url, { headers });
+    const res = await withTimeout(fetch(url, { headers }), 25000, url);
     if (!res.ok) throw new Error('HTTP ' + res.status + ' - ' + url);
-    return await res.text();
+    return await withTimeout(res.text(), 25000, url);
 }
 
 async function postHtml(url, body) {
@@ -178,9 +187,9 @@ async function postHtml(url, body) {
         'X-Requested-With': 'XMLHttpRequest',
         'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
     };
-    const res = await fetch(url, { method: 'POST', headers: h, body: body || '' });
+    const res = await withTimeout(fetch(url, { method: 'POST', headers: h, body: body || '' }), 25000, url);
     if (!res.ok) throw new Error('HTTP ' + res.status + ' - ' + url);
-    return await res.text();
+    return await withTimeout(res.text(), 25000, url);
 }
 
 function decode(str) {
