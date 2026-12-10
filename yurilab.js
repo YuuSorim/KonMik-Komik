@@ -1,7 +1,7 @@
 // ID: ext_yurilab
 // NAME: YuriLabs (ID)
 // TYPE: comic
-// VERSION: 1.0.1
+// VERSION: 1.0.2
 // COLOR: #E85D9A
 // ICON: https://yurilab.top/wp-content/uploads/2025/02/cropped-Illustration16-scaled-1-192x192.png
 // REFERER: https://yurilab.top/
@@ -15,10 +15,25 @@
 
 const BASE = 'https://yurilab.top';
 
+// ---------------------------------------------------------------------------
+// OPSIONAL - kalau situs menahan/menantang app (Cloudflare), isi dua baris ini dari browser laptop:
+//   1) F12 > Application > Cookies > https://yurilab.top > salin nilai "cf_clearance"
+//   2) F12 > Console > ketik: navigator.userAgent > salin hasilnya
+// Cookie terikat ke jaringan (IP) dan User-Agent itu, dan akan kedaluwarsa. Jangan upload file
+// yang sudah berisi cookie ke repo publik.
+const CF_CLEARANCE = '';
+const BROWSER_UA = '';
+// ---------------------------------------------------------------------------
+
+const UA = BROWSER_UA || 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
+
 const headers = {
-    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36',
+    'User-Agent': UA,
+    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+    'Accept-Language': 'id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7',
     'Referer': BASE + '/',
 };
+if (CF_CLEARANCE) headers['Cookie'] = 'cf_clearance=' + CF_CLEARANCE.replace(/^cf_clearance=/, '');
 
 // ---- Pembuka enkripsi (MD5 + AES-256-CBC, JS murni) ----------------------------
 // ---- MD5 (murni JS) --------------------------------------------------------
@@ -175,21 +190,24 @@ function withTimeout(promise, ms, label) {
 }
 
 async function fetchHtml(url) {
-    const res = await withTimeout(fetch(url, { headers }), 25000, url);
+    const res = await withTimeout(fetch(url, { headers }), 40000, url);
     if (!res.ok) throw new Error('HTTP ' + res.status + ' - ' + url);
-    return await withTimeout(res.text(), 25000, url);
+    return await withTimeout(res.text(), 40000, url);
 }
 
 async function postHtml(url, body) {
     const h = {
         'User-Agent': headers['User-Agent'],
+        'Accept': '*/*',
+        'Accept-Language': headers['Accept-Language'],
         'Referer': BASE + '/',
         'X-Requested-With': 'XMLHttpRequest',
         'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
     };
-    const res = await withTimeout(fetch(url, { method: 'POST', headers: h, body: body || '' }), 25000, url);
+    if (headers['Cookie']) h['Cookie'] = headers['Cookie'];
+    const res = await withTimeout(fetch(url, { method: 'POST', headers: h, body: body || '' }), 40000, url);
     if (!res.ok) throw new Error('HTTP ' + res.status + ' - ' + url);
-    return await withTimeout(res.text(), 25000, url);
+    return await withTimeout(res.text(), 40000, url);
 }
 
 function decode(str) {
