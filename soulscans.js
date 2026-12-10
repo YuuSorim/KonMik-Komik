@@ -1,7 +1,7 @@
 // ID: ext_soulscans
 // NAME: Soul Scans ID
 // TYPE: comic
-// VERSION: 1.0.0
+// VERSION: 1.0.1
 // COLOR: #B8127A
 // ICON: https://imgk.soulscans.fit/api/uploads/site-branding/favicon-1783217076495-izt4sc.png
 // REFERER: https://s2.soulscans.fit/
@@ -46,6 +46,7 @@ function fixUrl(u) {
   s = s.replace(/^https?:\/\/127\.0\.0\.1:3000/, 'https://imgk.soulscans.fit');
   if (s.indexOf('//') === 0) s = 'https:' + s;
   if (s.charAt(0) === '/') s = 'https://imgk.soulscans.fit' + s;
+  s = s.replace(/^http:\/\//i, 'https://'); // Android menolak gambar tanpa enkripsi (http)
   return s;
 }
 
@@ -79,6 +80,7 @@ function looseItem(seg) {
     alternative_titles: alts,
     synopsis: pick(/"synopsis"\s*:\s*"([\s\S]*?)"\s*,\s*"poster_image_url"/, seg),
     poster_image_url: pick(/"poster_image_url"\s*:\s*"([^"]*)"/, seg),
+    banner_image_url: pick(/"banner_image_url"\s*:\s*"([^"]*)"/, seg),
     rating_average: pick(/"rating_average"\s*:\s*"?([\d.]+)/, seg, ''),
     view_count: pick(/"view_count"\s*:\s*(\d+)/, seg, '0'),
     comic_subtype: pick(/"comic_subtype"\s*:\s*"([^"]*)"/, seg),
@@ -165,7 +167,7 @@ function parseDetail(text) {
       title: j.title,
       slug: j.slug,
       synopsis: j.synopsis || '',
-      poster: j.poster_image_url,
+      poster: j.poster_image_url || j.banner_image_url,
       author: j.author_name,
       artist: j.artist_name,
       rating: j.rating_average,
@@ -198,7 +200,7 @@ function parseDetail(text) {
     title: it.title,
     slug: it.slug,
     synopsis: it.synopsis,
-    poster: it.poster_image_url,
+    poster: it.poster_image_url || it.banner_image_url,
     author: it.author_name,
     artist: it.artist_name,
     rating: it.rating_average,
@@ -240,7 +242,7 @@ var KonmikExtension = {
       .map((m) => ({
         id: m.slug,
         title: String(m.title || m.slug).trim(),
-        cover_url: fixUrl(m.poster_image_url),
+        cover_url: fixUrl(m.poster_image_url) || fixUrl(m.banner_image_url),
         latest_chapter: chNum(m.series_latest_chapter_number) ? 'Ch. ' + chNum(m.series_latest_chapter_number) : '',
         rating: m.rating_average ? String(m.rating_average) : '-',
         views: fmtCount(m.view_count)
