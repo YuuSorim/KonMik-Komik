@@ -14,7 +14,7 @@ const BLOGS = [
 ];
 const REQ_TIMEOUT = 25000;       // batas waktu satu permintaan (ms); sengaja longgar untuk sinyal lambat
 const DETAIL_DEADLINE = 75000;   // batas waktu total pencarian chapter (ms)
-const CATALOG_TIMEOUT = 45000;   // katalog besar (±220 KB), diberi waktu lebih lama dan satu kali coba ulang
+const CATALOG_TIMEOUT = 60000;   // katalog besar (±220 KB), diberi waktu lebih lama dan satu kali coba ulang
 const PAGE_SIZE = 24;
 const HEADERS = {
   'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36',
@@ -206,7 +206,11 @@ async function loadCatalog() {
   try {
     raw = await getText(SITE + '/api/catalog/metadata', CATALOG_TIMEOUT);
   } catch (firstErr) {
-    raw = await getText(SITE + '/api/catalog/metadata', CATALOG_TIMEOUT); // coba ulang sekali
+    try {
+      raw = await getText(SITE + '/api/catalog/metadata', CATALOG_TIMEOUT); // coba ulang sekali
+    } catch (secondErr) {
+      throw new Error('Tidak bisa terhubung ke mikoroku.com (' + String((secondErr && secondErr.message) || secondErr).substring(0, 50) + '). Periksa koneksi internet atau coba jaringan lain.');
+    }
   }
   const json = parseCatalog(raw, SITE + '/api/catalog/metadata');
   const seen = {};
