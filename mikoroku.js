@@ -1,7 +1,7 @@
 // ID: ext_mikoroku
 // NAME: Mikoroku
 // TYPE: comic
-// VERSION: 1.4.0
+// VERSION: 1.4.1
 // COLOR: #9D1018
 // ICON: https://www.google.com/s2/favicons?domain=mikoroku.com&sz=64
 // REFERER: https://mikoroku.com/
@@ -12,8 +12,9 @@ const BLOGS = [
   { site: 'https://www.mikodrive.my.id', id: '1120964436697545850' },
   { site: 'https://www.yomidays.my.id', id: '2440163639773834653' }
 ];
-const REQ_TIMEOUT = 10000;       // batas waktu satu permintaan (ms)
-const DETAIL_DEADLINE = 45000;   // batas waktu total pencarian chapter (ms)
+const REQ_TIMEOUT = 25000;       // batas waktu satu permintaan (ms); sengaja longgar untuk sinyal lambat
+const DETAIL_DEADLINE = 75000;   // batas waktu total pencarian chapter (ms)
+const CATALOG_TIMEOUT = 45000;   // katalog besar (±220 KB), diberi waktu lebih lama dan satu kali coba ulang
 const PAGE_SIZE = 24;
 const HEADERS = {
   'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36',
@@ -201,7 +202,13 @@ function extractItems(json) {
 async function loadCatalog() {
   const now = Date.now();
   if (_catalog && now - _catalogAt < 60000) return _catalog;
-  const json = parseCatalog(await getText(SITE + '/api/catalog/metadata'), SITE + '/api/catalog/metadata');
+  let raw;
+  try {
+    raw = await getText(SITE + '/api/catalog/metadata', CATALOG_TIMEOUT);
+  } catch (firstErr) {
+    raw = await getText(SITE + '/api/catalog/metadata', CATALOG_TIMEOUT); // coba ulang sekali
+  }
+  const json = parseCatalog(raw, SITE + '/api/catalog/metadata');
   const seen = {};
   const list = [];
   for (const m of extractItems(json)) {
