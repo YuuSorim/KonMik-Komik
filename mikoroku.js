@@ -1,16 +1,19 @@
 // ID: ext_mikoroku
 // NAME: Mikoroku
 // TYPE: comic
-// VERSION: 1.3.0
+// VERSION: 1.4.0
 // COLOR: #9D1018
 // ICON: https://www.google.com/s2/favicons?domain=mikoroku.com&sz=64
 // REFERER: https://mikoroku.com/
 
 const SITE = 'https://mikoroku.com';
+// Tiap blog punya alamat feed di blogger.com (milik Google, jarang diblokir) dan di domainnya sendiri.
 const BLOGS = [
-  'https://www.mikodrive.my.id',
-  'https://www.yomidays.my.id'
+  { site: 'https://www.mikodrive.my.id', id: '1120964436697545850' },
+  { site: 'https://www.yomidays.my.id', id: '2440163639773834653' }
 ];
+const REQ_TIMEOUT = 10000;       // batas waktu satu permintaan (ms)
+const DETAIL_DEADLINE = 45000;   // batas waktu total pencarian chapter (ms)
 const PAGE_SIZE = 24;
 const HEADERS = {
   'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36',
@@ -33,10 +36,23 @@ let _catalogAt = 0;
 let _fsImages = {}; // endpoint "fs:..." -> daftar gambar
 let _fsList = {};   // slug -> { at, chapters }
 
-async function getText(url) {
-  const res = await fetch(url, { headers: HEADERS });
-  if (!res.ok) throw new Error('HTTP ' + res.status + ' ' + url);
-  return await res.text();
+// Membatasi waktu tunggu supaya permintaan yang menggantung tidak membuat aplikasi loading terus
+function withTimeout(p, ms, label) {
+  if (typeof setTimeout !== 'function') return p;
+  return new Promise(function (resolve, reject) {
+    const t = setTimeout(function () { reject(new Error('timeout ' + Math.round(ms / 1000) + ' dtk' + (label ? ' (' + label + ')' : ''))); }, ms);
+    p.then(function (v) { clearTimeout(t); resolve(v); }, function (e) { clearTimeout(t); reject(e); });
+  });
+}
+
+async function fetchT(url, opts, ms) {
+  return await withTimeout(fetch(url, opts || { headers: HEADERS }), ms || REQ_TIMEOUT, 'sambung');
+}
+
+async function getText(url, ms) {
+  const res = await fetchT(url, { headers: HEADERS }, ms);
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  return await withTimeout(res.text(), ms || REQ_TIMEOUT, 'baca');
 }
 
 function parseJson(text, url) {
@@ -268,35 +284,59 @@ function parseFeedLoose(text) {
   return entries;
 }
 
-// Mengambil entri feed Blogger. Mencoba JSON biasa, JSONP, lalu pembaca toleran.
+// Mengambil entri feed Blogger dengan satu permintaan. JSON biasa dulu, lalu pembaca toleran.
 async function feedEntries(urlNoAlt) {
   const sep = urlNoAlt.indexOf('?') >= 0 ? '&' : '?';
-  const urls = [urlNoAlt + sep + 'alt=json', urlNoAlt + sep + 'alt=json-in-script&callback=cb'];
+  const text = await getText(urlNoAlt + sep + 'alt=json');
+  let json = null;
+  try { json = parseJson(text, urlNoAlt); } catch (e) { json = null; }
+  if (json) {
+    if (json.feed && json.feed.entry) return json.feed.entry;
+    if (json.entry) return Array.isArray(json.entry) ? json.entry : [json.entry];
+    return [];
+  }
+  const loose = parseFeedLoose(text);
+  if (loose.length) return loose;
+  throw new Error('respons aneh len=' + text.length + ' awal=' + text.substring(0, 30).replace(/\s+/g, ' '));
+}
+
+function blogHost(blog) {
+  return blog.site.replace(/^https?:\/\/(www\.)?/, '');
+}
+
+// Alamat feed blog: blogger.com dulu, lalu domain sendiri (dipakai bila yang pertama error)
+function feedBases(blog, kind) {
+  return ['https://www.blogger.com/feeds/' + blog.id + '/posts/' + kind, blog.site + '/feeds/posts/' + kind];
+}
+
+// Mencoba tiap alamat feed sampai ada yang menjawab; kosong (tanpa error) dianggap jawaban sah
+async function feedAny(blog, kind, tail) {
   let lastErr = '';
-  for (const u of urls) {
-    let text = '';
+  for (const base of feedBases(blog, kind)) {
     try {
-      text = await getText(u);
+      return await feedEntries(base + tail);
     } catch (e) {
-      lastErr = String((e && e.message) || e).substring(0, 40);
-      continue;
+      lastErr = String((e && e.message) || e).substring(0, 60);
     }
-    let json = null;
-    try { json = parseJson(text, u); } catch (e) { json = null; }
-    if (json) {
-      if (json.feed && json.feed.entry) return json.feed.entry;
-      if (json.entry) return Array.isArray(json.entry) ? json.entry : [json.entry];
-      return [];
-    }
-    const loose = parseFeedLoose(text);
-    if (loose.length) return loose;
-    lastErr = 'len=' + text.length + ' awal=' + text.substring(0, 40).replace(/\s+/g, ' ');
   }
   throw new Error(lastErr);
 }
 
-async function fetchFeed(blog, query) {
-  return await feedEntries(blog + '/feeds/posts/default?max-results=500&q=' + encodeURIComponent(query));
+// Untuk daftar chapter: feed ringkas (kecil dan cepat) dulu, feed lengkap bila kosong
+async function listFeed(blog, tail) {
+  let lastErr = '';
+  let ok = false;
+  for (const kind of ['summary', 'default']) {
+    try {
+      const list = await feedAny(blog, kind, tail);
+      ok = true;
+      if (list.length) return list;
+    } catch (e) {
+      lastErr = String((e && e.message) || e).substring(0, 60);
+    }
+  }
+  if (!ok) throw new Error(lastErr);
+  return [];
 }
 
 function entryUrl(e) {
@@ -335,9 +375,6 @@ function htmlToText(h) {
     .trim();
 }
 
-async function fetchLabelFeed(blog, label) {
-  return await feedEntries(blog + '/feeds/posts/default/-/' + encodeURIComponent(label) + '?max-results=500');
-}
 
 function latinNames(m) {
   const names = [String(m.title).trim()];
@@ -348,7 +385,7 @@ function latinNames(m) {
   return names.slice(0, 3);
 }
 
-// Mencari chapter di semua blog dengan beberapa cara (label, lalu pencarian teks)
+// Mencari chapter di semua blog sekaligus (paralel): label dulu, lalu pencarian teks
 async function findChapterEntries(m) {
   const names = latinNames(m);
   const slugText = String(m.slug || m.id || '').replace(/-/g, ' ').trim();
@@ -356,31 +393,49 @@ async function findChapterEntries(m) {
   const cands = names.map(norm);
   const log = [];
 
-  for (const blog of BLOGS) {
-    const host = blog.replace(/^https?:\/\/(www\.)?/, '');
-    for (const name of names) {
-      try {
-        let list = await fetchLabelFeed(blog, name);
-        const onlyCh = list.filter((e) => (e.category || []).some((c) => norm(c.term) === 'chapter'));
-        if (onlyCh.length) list = onlyCh;
-        log.push(host + ' label "' + name.substring(0, 30) + '": ' + list.length);
-        if (list.length) return { entries: list, blog: blog, log: log };
-      } catch (err) {
-        log.push(host + ' label gagal: ' + String(err.message || err).substring(0, 170));
-      }
+  const labelJob = async function (blog, name) {
+    const host = blogHost(blog);
+    try {
+      let list = await listFeed(blog, '/-/' + encodeURIComponent(name) + '?max-results=500');
+      const onlyCh = list.filter((e) => (e.category || []).some((c) => norm(c.term) === 'chapter'));
+      if (onlyCh.length) list = onlyCh;
+      log.push(host + ' label "' + name.substring(0, 24) + '": ' + list.length);
+      return list.length ? { entries: list, blog: blog.site, log: log } : null;
+    } catch (err) {
+      log.push(host + ' label gagal: ' + String(err.message || err).substring(0, 70));
+      return null;
     }
-    for (const name of names) {
-      try {
-        const all = await fetchFeed(blog, name);
-        const found = all.filter((e) => entryMatchesSeries(e, cands));
-        log.push(host + ' cari "' + name.substring(0, 30) + '": ' + found.length + '/' + all.length);
-        if (found.length) return { entries: found, blog: blog, log: log };
-      } catch (err) {
-        log.push(host + ' cari gagal: ' + String(err.message || err).substring(0, 170));
-      }
+  };
+  const searchJob = async function (blog, name) {
+    const host = blogHost(blog);
+    try {
+      const all = await listFeed(blog, '?max-results=150&q=' + encodeURIComponent(name));
+      const found = all.filter((e) => entryMatchesSeries(e, cands));
+      log.push(host + ' cari "' + name.substring(0, 24) + '": ' + found.length + '/' + all.length);
+      return found.length ? { entries: found, blog: blog.site, log: log } : null;
+    } catch (err) {
+      log.push(host + ' cari gagal: ' + String(err.message || err).substring(0, 70));
+      return null;
     }
+  };
+
+  const run = async function () {
+    for (const job of [labelJob, searchJob]) {
+      const tasks = [];
+      for (const blog of BLOGS) for (const name of names) tasks.push(job(blog, name));
+      const res = await Promise.all(tasks);
+      const hit = res.find((r) => r);
+      if (hit) return hit;
+    }
+    return { entries: [], blog: '', log: log };
+  };
+
+  try {
+    return await withTimeout(run(), DETAIL_DEADLINE, 'cari chapter');
+  } catch (err) {
+    log.push('gagal: ' + String((err && err.message) || err).substring(0, 70));
+    return { entries: [], blog: '', log: log };
   }
-  return { entries: [], blog: '', log: log };
 }
 
 const IMG_HOST = /(blogger\.googleusercontent\.com|googleusercontent\.com|bp\.blogspot\.com|ibb\.co|imgur\.com|postimg\.cc|catbox\.moe|githubusercontent\.com)/i;
@@ -451,11 +506,11 @@ function fsError(reason, msg) {
 
 async function fsFetch(path) {
   const url = FS_BASE + path + (path.indexOf('?') >= 0 ? '&' : '?') + 'key=' + FS_KEY;
-  const res = await fetch(url, { headers: HEADERS });
+  const res = await fetchT(url, { headers: HEADERS }, REQ_TIMEOUT);
   if (res.status === 429) throw fsError('quota', 'Kuota baca Firestore habis (HTTP 429)');
   if (res.status === 401 || res.status === 403) throw fsError('denied', 'Akses Firestore ditolak (HTTP ' + res.status + ')');
   if (!res.ok) throw fsError('http', 'Firestore HTTP ' + res.status);
-  return await res.text();
+  return await withTimeout(res.text(), REQ_TIMEOUT, 'baca');
 }
 
 function fsStr(seg, name) {
@@ -630,22 +685,28 @@ var KonmikExtension = {
     const fsFirst = m.source === 'firestore';
     let chapters = [];
     let reason = 'none';
+    let fsNote = '';
+    let blogLog = [];
 
     // Komik berstatus "firestore" langsung dibaca dari Firestore; lainnya Blogger dulu (tanpa kuota)
-    if (!fsFirst) chapters = bloggerChapters(await findChapterEntries(m), m);
+    if (!fsFirst) { const f1 = await findChapterEntries(m); blogLog = f1.log; chapters = bloggerChapters(f1, m); }
     if (!chapters.length && hasChapters) {
       try {
         chapters = await fsChapters(m);
       } catch (err) {
         reason = (err && err.fsReason) || 'http';
+        fsNote = String((err && err.message) || err).substring(0, 70);
       }
     }
-    if (!chapters.length && fsFirst) chapters = bloggerChapters(await findChapterEntries(m), m);
+    if (!chapters.length && fsFirst) { const f2 = await findChapterEntries(m); blogLog = f2.log; chapters = bloggerChapters(f2, m); }
 
     const description = htmlToText(m.desc) || 'Tidak ada deskripsi.';
     if (!chapters.length && Number(m.chapterCount) > 0) {
       const ep = 'kosong:' + reason + ':' + encodeURIComponent(String(m.slug || m.id));
       const label = reason === 'quota' ? 'Sumber sedang penuh (kuota habis), coba lagi nanti' : 'Belum ada chapter di sumber';
+      const problems = blogLog.filter((l) => /gagal|timeout/i.test(l));
+      if (fsNote) problems.push('firestore: ' + fsNote);
+      problems.slice(0, 6).forEach((line, k) => chapters.push({ id: ep + '#' + k, title: 'LOG: ' + line, endpoint: ep, date: '-' }));
       chapters.push({ id: ep, title: label, endpoint: ep, date: '-' });
     }
 
@@ -697,27 +758,29 @@ var KonmikExtension = {
     const title = hash >= 0 ? decodeURIComponent(endpoint.substring(hash + 1, at > hash ? at : endpoint.length)) : '';
     const blogUsed = at > hash ? decodeURIComponent(endpoint.substring(at + 1)) : '';
 
-    const blogs = blogUsed ? [blogUsed].concat(BLOGS.filter((b) => b !== blogUsed)) : BLOGS;
+    const blogs = BLOGS.filter((b) => b.site === blogUsed).concat(BLOGS.filter((b) => b.site !== blogUsed));
     const path = postUrl.replace(/^https?:\/\/[^/]+/i, '');
+    const sameChapter = function (e) {
+      return entryUrl(e) === postUrl || norm(e.title && e.title.$t) === norm(title);
+    };
 
-    // Kumpulkan semua kandidat postingan (bisa ada judul ganda), lalu pilih yang gambarnya terbanyak
+    // Kumpulkan kandidat postingan (bisa ada judul ganda), lalu pilih yang gambarnya terbanyak
     let best = [];
     const notes = [];
     for (const blog of blogs) {
-      const host = blog.replace(/^https?:\/\/(www\.)?/, '');
+      const host = blogHost(blog);
       const cands = [];
       try {
-        (await feedEntries(blog + '/feeds/posts/default?path=' + encodeURIComponent(path))).forEach((e) => cands.push(e));
+        (await feedAny(blog, 'default', '?path=' + encodeURIComponent(path))).forEach((e) => { if (sameChapter(e)) cands.push(e); });
       } catch (err) {
         notes.push(host + ' path: ' + String((err && err.message) || err).substring(0, 45));
       }
-      try {
-        const list = await fetchFeed(blog, title);
-        list.forEach((e) => {
-          if (entryUrl(e) === postUrl || norm(e.title && e.title.$t) === norm(title)) cands.push(e);
-        });
-      } catch (err) {
-        notes.push(host + ' cari: ' + String((err && err.message) || err).substring(0, 45));
+      if (!cands.length) {
+        try {
+          (await feedAny(blog, 'default', '?max-results=150&q=' + encodeURIComponent(title))).forEach((e) => { if (sameChapter(e)) cands.push(e); });
+        } catch (err) {
+          notes.push(host + ' cari: ' + String((err && err.message) || err).substring(0, 45));
+        }
       }
       if (!cands.length) notes.push(host + ' 0 postingan');
 
