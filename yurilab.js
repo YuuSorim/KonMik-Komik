@@ -94,36 +94,36 @@ function ylParseChapters(h) {
 var KonmikExtension = {
     async getList(page, query, filters) {
         page = page || 1;
-        const sort = filters && filters.sort === 'popular' ? 'views' : 'latest';
+        const sort = filters && String(filters.sort).toLowerCase() === 'popular' ? 'views' : 'latest';
         const q = query ? encodeURIComponent(query.trim()) : '';
         const path = page > 1 ? '/page/' + page + '/' : '/';
         const url = YL_BASE + path + '?s=' + q + '&post_type=wp-manga&m_orderby=' + sort;
 
         const html = await ylFetch(url);
+        // Markup YuriLabs: <div class="manga__item"> ... <div class="post-title font-title"><h2><a href=...>
         const blocks = html
-            .split(/<div[^>]+class=["'][^"']*(?:c-tabs-item__content|page-item-detail)[^"']*["'][^>]*>/i)
+            .split(/<div[^>]+class=["']manga__item[^"']*["'][^>]*>/i)
             .slice(1);
 
         const list = [];
         const seen = {};
         for (let i = 0; i < blocks.length; i++) {
             const b = blocks[i];
-            const a = b.match(/<h[2-5][^>]*>\s*<a[^>]+href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/i);
+            const a = b.match(/<div[^>]+class=["']post-title[^"']*["'][^>]*>[\s\S]*?<a[^>]+href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/i);
             if (!a) continue;
             const id = ylAbs(a[1]);
             if (seen[id] || id.indexOf('/series/') === -1) continue;
             seen[id] = true;
 
             const imgTag = (b.match(/<img[^>]*>/i) || [''])[0];
-            const latest = b.match(/class=["'][^"']*chapter[^"']*["'][^>]*>\s*<a[^>]*>([\s\S]*?)<\/a>/i);
-            const score = b.match(/class=["'][^"']*score[^"']*["'][^>]*>\s*([\d.]+)/i);
+            const total = b.match(/class=["']total["'][^>]*>([^<]*)</i);
 
             list.push({
                 id: id,
                 title: ylText(a[2]),
                 cover_url: ylImgSrc(imgTag),
-                latest_chapter: latest ? ylText(latest[1]) : '',
-                rating: score ? score[1] : '-',
+                latest_chapter: total ? ylText(total[1]) : '',
+                rating: '-',
                 views: '-'
             });
         }
