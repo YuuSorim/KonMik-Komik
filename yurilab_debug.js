@@ -1,22 +1,43 @@
 // ID: ext_yurilab_debug
 // NAME: YuriLabs Debug
 // TYPE: comic
-// VERSION: 0.0.1
+// VERSION: 0.0.2
 // COLOR: #E91E8C
 // ICON: https://yurilab.top/wp-content/uploads/2025/02/cropped-Illustration16-scaled-1-270x270.png
 // REFERER: https://yurilab.top/
+
+var DBG_ICON = 'https://yurilab.top/wp-content/uploads/2025/02/cropped-Illustration16-scaled-1-270x270.png';
 
 var KonmikExtension = {
     async getList(page, query, filters) {
         if (page > 1) return { manga_list: [] };
         const out = [];
         const add = function (t) {
-            out.push({ id: 'dbg' + out.length, title: t, cover_url: '', latest_chapter: '', rating: '-', views: '-' });
+            out.push({
+                id: 'https://yurilab.top/series/dbg-' + out.length + '/',
+                title: t,
+                cover_url: DBG_ICON,
+                latest_chapter: 'dbg',
+                rating: '-',
+                views: '-'
+            });
         };
+
+        // MODE A (default, tanpa jaringan): cek apakah aplikasi menampilkan item dari ekstensi
+        if (!query || query.trim().toLowerCase() !== 'net') {
+            add('A: getList dipanggil');
+            add('page=' + page + ' query=[' + query + ']');
+            add('filters=' + JSON.stringify(filters));
+            add('fetch=' + (typeof fetch) + ' setTimeout=' + (typeof setTimeout) + ' Promise=' + (typeof Promise));
+            add('Ketik: net  di kolom cari untuk tes jaringan');
+            return { manga_list: out };
+        }
+
+        // MODE B (query "net"): tes jaringan
         try {
-            const url = 'https://yurilab.top/?s=&post_type=wp-manga&m_orderby=latest';
+            add('B: mulai fetch');
             const t0 = Date.now();
-            const res = await fetch(url, {
+            const res = await fetch('https://yurilab.top/?s=&post_type=wp-manga&m_orderby=latest', {
                 method: 'GET',
                 headers: {
                     'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36',
@@ -37,7 +58,7 @@ var KonmikExtension = {
         return { manga_list: out };
     },
     async getDetail(slug) {
-        return { title: 'debug', cover_url: '', description: '', author: '', artist: '', rating: '-', views: '-', genres: [], chapters: [] };
+        return { title: 'debug', cover_url: DBG_ICON, description: '', author: '', artist: '', rating: '-', views: '-', genres: [], chapters: [] };
     },
     async getChapterImages(endpoint) {
         return [];
