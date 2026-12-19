@@ -1,10 +1,13 @@
 // ID: ext_mgkomik
 // NAME: MGKomik (ID)
 // TYPE: comic
-// VERSION: 1.0.1
+// VERSION: 1.0.2
 // COLOR: #7C4DFF
 // ICON: https://one.mgkomik.to/wp-content/uploads/2021/04/cropped-Retina-Logo-e1667188792992-1-192x192.png
 // REFERER: https://one.mgkomik.to/
+
+// Semua kode dibungkus IIFE agar tidak bentrok dengan variabel global ekstensi lain.
+var KonmikExtension = (function () {
 
 const BASE = 'https://one.mgkomik.to';
 const HEADERS = {
@@ -124,7 +127,7 @@ function infoValue(html, label) {
     return m ? clean(m[1]) : '';
 }
 
-var KonmikExtension = {
+return {
     async getList(page, query, filters) {
         // VERSI DEBUG: kalau gagal/kosong, penyebabnya tampil sebagai judul komik di katalog
         try {
@@ -250,3 +253,4 @@ var KonmikExtension = {
         return images;
     }
 };
+})();
