@@ -1,7 +1,7 @@
 // ID: ext_yurilab
 // NAME: YuriLabs
 // TYPE: comic
-// VERSION: 1.0.0
+// VERSION: 1.0.1
 // COLOR: #E91E8C
 // ICON: https://yurilab.top/wp-content/uploads/2025/02/cropped-Illustration16-scaled-1-270x270.png
 // REFERER: https://yurilab.top/
@@ -92,7 +92,7 @@ function ylParseChapters(h) {
 }
 
 var KonmikExtension = {
-    async getList(page, query, filters) {
+    async _list(page, query, filters) {
         page = page || 1;
         const sort = filters && String(filters.sort).toLowerCase() === 'popular' ? 'views' : 'latest';
         const q = query ? encodeURIComponent(query.trim()) : '';
@@ -127,7 +127,32 @@ var KonmikExtension = {
                 views: '-'
             });
         }
+        if (list.length === 0 && page === 1) {
+            throw new Error('0 komik terbaca, len=' + html.length + ' awal=' + html.substring(0, 150).replace(/\s+/g, ' '));
+        }
         return { manga_list: list };
+    },
+
+    async getList(page, query, filters) {
+        try {
+            return await KonmikExtension._list(page, query, filters);
+        } catch (e) {
+            if (page > 1) return { manga_list: [] };
+            // tampilkan error sebagai kartu agar tidak berhenti di skeleton
+            const msg = String(e && e.message ? e.message : e);
+            const out = [];
+            for (let k = 0; k < msg.length && out.length < 8; k += 60) {
+                out.push({
+                    id: YL_BASE + '/series/error-' + out.length + '/',
+                    title: (k === 0 ? 'ERR: ' : '') + msg.substring(k, k + 60),
+                    cover_url: 'https://yurilab.top/wp-content/uploads/2025/02/cropped-Illustration16-scaled-1-270x270.png',
+                    latest_chapter: '',
+                    rating: '-',
+                    views: '-'
+                });
+            }
+            return { manga_list: out };
+        }
     },
 
     async getDetail(slug) {
