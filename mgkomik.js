@@ -1,7 +1,7 @@
 // ID: ext_mgkomik
 // NAME: MGKomik (ID)
 // TYPE: comic
-// VERSION: 1.0.0
+// VERSION: 1.0.1
 // COLOR: #7C4DFF
 // ICON: https://one.mgkomik.to/wp-content/uploads/2021/04/cropped-Retina-Logo-e1667188792992-1-192x192.png
 // REFERER: https://one.mgkomik.to/
@@ -126,25 +126,42 @@ function infoValue(html, label) {
 
 var KonmikExtension = {
     async getList(page, query, filters) {
-        page = page || 1;
-        const sort = filters && filters.sort ? filters.sort : 'latest';
-        const params = [];
+        // VERSI DEBUG: kalau gagal/kosong, penyebabnya tampil sebagai judul komik di katalog
+        try {
+            page = page || 1;
+            const sort = filters && filters.sort ? filters.sort : 'latest';
+            const params = [];
 
-        if (query && query.trim().length > 0) {
-            params.push('q=' + encodeURIComponent(query.trim()));
-        } else {
-            params.push('order=' + (sort === 'popular' ? 'trending' : 'latest'));
+            if (query && query.trim().length > 0) {
+                params.push('q=' + encodeURIComponent(query.trim()));
+            } else {
+                params.push('order=' + (sort === 'popular' ? 'trending' : 'latest'));
+            }
+            if (page > 1) params.push('page=' + page);
+
+            const url = BASE + '/search/?' + params.join('&');
+            const res = await fetch(url, { headers: HEADERS });
+            const html = await res.text();
+            let items = parseCards(html);
+
+            if (items.length === 0 && page === 1 && !(query && query.trim())) {
+                items = parseCards(await fetchHtml(BASE + '/'));
+            }
+            if (items.length === 0) {
+                return { manga_list: [{
+                    id: 'debug',
+                    title: 'DEBUG status=' + res.status + ' panjang=' + html.length + ' awal=' + html.substring(0, 80).replace(/\s+/g, ' '),
+                    cover_url: '', latest_chapter: '', rating: '-', views: '-'
+                }] };
+            }
+            return { manga_list: items };
+        } catch (e) {
+            return { manga_list: [{
+                id: 'debug',
+                title: 'ERROR: ' + String(e && e.message ? e.message : e),
+                cover_url: '', latest_chapter: '', rating: '-', views: '-'
+            }] };
         }
-        if (page > 1) params.push('page=' + page);
-
-        const url = BASE + '/search/?' + params.join('&');
-        let items = parseCards(await fetchHtml(url));
-
-        // Cadangan: kalau halaman pencarian tidak menghasilkan kartu, pakai beranda (halaman 1)
-        if (items.length === 0 && page === 1 && !(query && query.trim())) {
-            items = parseCards(await fetchHtml(BASE + '/'));
-        }
-        return { manga_list: items };
     },
 
     async getDetail(id) {
