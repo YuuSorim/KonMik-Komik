@@ -1,7 +1,7 @@
 // ID: ext_lewdmanhwa
 // NAME: LewdManhwa (EN)
 // TYPE: comic
-// VERSION: 1.0.0
+// VERSION: 1.0.1
 // COLOR: #E11D48
 // ICON: https://www.google.com/s2/favicons?domain=lewdmanhwa.com&sz=64
 // REFERER: https://lewdmanhwa.com/
@@ -12,14 +12,28 @@
 const BASE = 'https://lewdmanhwa.com';
 
 const headers = {
-    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36',
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+    'Accept-Language': 'en-US,en;q=0.9,id;q=0.8',
     'Referer': BASE + '/',
 };
 
+let lastStatus = 0;
+
+// Batas waktu supaya app menampilkan pesan error, bukan loading tanpa akhir
+function withTimeout(promise, ms, label) {
+    if (typeof setTimeout !== 'function') return promise;
+    return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('Timeout ' + Math.round(ms / 1000) + ' detik: ' + label)), ms);
+        promise.then(v => { clearTimeout(timer); resolve(v); }, e => { clearTimeout(timer); reject(e); });
+    });
+}
+
 async function fetchHtml(url) {
-    const res = await fetch(url, { headers });
-    if (!res.ok) throw new Error('HTTP ' + res.status + ' - ' + url);
-    return await res.text();
+    const res = await withTimeout(fetch(url, { headers }), 40000, url);
+    lastStatus = res.status;
+    if (!res.ok) throw new Error('HTTP ' + res.status + ' - ' + url + (res.status === 403 || res.status === 503 ? ' (kemungkinan diblokir/tantangan Cloudflare)' : ''));
+    return await withTimeout(res.text(), 40000, url);
 }
 
 function decode(str) {
@@ -121,8 +135,10 @@ function emptyError(html, url) {
         return new Error('Situs memakai tantangan Cloudflare dan memblokir app (halaman "Just a moment..."): ' + url);
     }
     const t = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-    return new Error('Tidak ada komik. URL: ' + url + ' | panjang ' + html.length +
-        ' | title: ' + (t ? decode(t[1]).slice(0, 80) : '-'));
+    // Tampilkan isi mentah (maks 200 karakter) supaya jelas apa yang dibalas server
+    const raw = html.replace(/\s+/g, ' ').slice(0, 200);
+    return new Error('Tidak ada komik. HTTP ' + lastStatus + ' | URL: ' + url + ' | panjang ' + html.length +
+        ' | title: ' + (t ? decode(t[1]).slice(0, 80) : '-') + ' | isi: ' + raw);
 }
 
 var KonmikExtension = {
@@ -244,7 +260,7 @@ var KonmikExtension = {
             const n = Object.keys(groups[key]).length;
             if (n > bestCount) { best = key; bestCount = n; }
         }
-        if (!best) return [];
+        if (!best) throw emptyError(html, url);
 
         const num = f => { const x = f.match(/^(\d+)/); return x ? parseInt(x[1], 10) : 0; };
         const files = Object.keys(groups[best]).sort((a, b) => num(a) - num(b) || (a < b ? -1 : 1));
