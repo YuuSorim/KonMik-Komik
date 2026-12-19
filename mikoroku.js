@@ -65,10 +65,26 @@ async function runQuery(structuredQuery) {
         body: JSON.stringify({ structuredQuery }),
     });
     const docs = [];
+    if (!Array.isArray(data)) {
+        throw new Error('Respons runQuery tidak terduga: ' + JSON.stringify(data).slice(0, 300));
+    }
     for (const row of data) {
+        if (row.error) throw new Error('Firestore: ' + JSON.stringify(row.error).slice(0, 300));
         if (row.document) docs.push(unwrap(row.document.fields));
     }
+    docs._rows = data.length;
     return docs;
+}
+
+// Diagnosa: dipakai saat daftar kosong supaya penyebabnya kelihatan.
+function explainEmpty(docs) {
+    if (!docs.length) {
+        return 'Server mengembalikan 0 dokumen (baris: ' + docs._rows + ').';
+    }
+    const d = docs[0] || {};
+    return 'Server mengembalikan ' + docs.length + ' dokumen, semua tersaring. Contoh pertama: type=' +
+        d.type + ', isDraft=' + d.isDraft + ', tombstone=' + d.isCatalogTombstone +
+        ', title=' + d.title + ', genres=' + JSON.stringify(d.genres || []).slice(0, 120);
 }
 
 // ---------- Helper umum ----------
@@ -180,7 +196,9 @@ var KonmikExtension = {
 
         const sort = filters && filters.sort === 'popular' ? 'rating' : 'latestUpdate';
         const docs = await runQuery(sortQuery(sort, PAGE_SIZE, offset));
-        return { manga_list: docs.filter(isAllowed).map(toItem) };
+        const out = docs.filter(isAllowed).map(toItem);
+        if (out.length === 0 && page === 1) throw new Error(explainEmpty(docs));
+        return { manga_list: out };
     },
 
     async getDetail(slug) {
