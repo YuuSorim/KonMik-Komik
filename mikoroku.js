@@ -43,12 +43,20 @@ function unwrap(fields) {
 }
 
 async function fsRequest(url, options) {
-    const res = await fetch(url, Object.assign({ headers: Object.assign({}, headers, { 'Content-Type': 'application/json' }) }, options || {}));
+    const opts = Object.assign({ headers: Object.assign({}, headers, { 'Accept': 'application/json' }) }, options || {});
+    if (opts.body) opts.headers['Content-Type'] = 'application/json';
+    const res = await fetch(url, opts);
+    let text = await res.text();
+    if (text && text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
     if (res.status === 429) {
         throw new Error('Kuota Firestore Mikoroku sedang habis (429). Coba lagi setelah reset harian (~15:00 WIB).');
     }
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    return JSON.parse(await res.text());
+    if (!res.ok) throw new Error('HTTP ' + res.status + ': ' + String(text).slice(0, 200));
+    try {
+        return JSON.parse(text);
+    } catch (e) {
+        throw new Error('Respons bukan JSON (status ' + res.status + ', ' + String(text).length + ' karakter): ' + String(text).slice(0, 300));
+    }
 }
 
 async function runQuery(structuredQuery) {
