@@ -3,7 +3,7 @@
 // TYPE: comic
 // VERSION: 1.0.0
 // COLOR: #C9A0FF
-// ICON: https://mikoroku.com/assets/icons/favicon-32x32.png
+// ICON: https://www.google.com/s2/favicons?domain=mikoroku.com&sz=64
 // REFERER: https://mikoroku.com/
 
 // Sumber data: Firestore REST API milik Mikoroku (proyek "mikoroku").
@@ -12,6 +12,9 @@
 
 const FS = 'https://firestore.googleapis.com/v1/projects/mikoroku/databases/(default)/documents';
 const PAGE_SIZE = 24;
+const QUOTA_MSG = 'Jatah baca database Mikoroku sedang habis (429). Ini dari sisi situs, bukan ekstensi. Coba lagi nanti.';
+const CACHE_MS = 10 * 60 * 1000;
+const _cache = {};
 const headers = {
     'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36',
     'Referer': 'https://mikoroku.com/',
@@ -43,13 +46,22 @@ function unwrap(fields) {
 }
 
 async function fsRequest(url, options) {
+    const key = url + '|' + ((options && options.body) || '');
+    const hit = _cache[key];
+    if (hit && Date.now() - hit.t < CACHE_MS) return hit.v;
+    const v = await fsRequestRaw(url, options);
+    _cache[key] = { t: Date.now(), v: v };
+    return v;
+}
+
+async function fsRequestRaw(url, options) {
     const opts = Object.assign({ headers: Object.assign({}, headers, { 'Accept': 'application/json' }) }, options || {});
     if (opts.body) opts.headers['Content-Type'] = 'application/json';
     const res = await fetch(url, opts);
     let text = await res.text();
     if (text && text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
     if (res.status === 429) {
-        throw new Error('Kuota Firestore Mikoroku sedang habis (429). Coba lagi setelah reset harian (~15:00 WIB).');
+        throw new Error(QUOTA_MSG);
     }
     if (!res.ok) throw new Error('HTTP ' + res.status + ': ' + String(text).slice(0, 200));
     try {
@@ -69,7 +81,10 @@ async function runQuery(structuredQuery) {
         throw new Error('Respons runQuery tidak terduga: ' + JSON.stringify(data).slice(0, 300));
     }
     for (const row of data) {
-        if (row.error) throw new Error('Firestore: ' + JSON.stringify(row.error).slice(0, 300));
+        if (row.error) {
+            if (row.error.code === 429 || row.error.status === 'RESOURCE_EXHAUSTED') throw new Error(QUOTA_MSG);
+            throw new Error('Firestore: ' + JSON.stringify(row.error).slice(0, 300));
+        }
         if (row.document) docs.push(unwrap(row.document.fields));
     }
     docs._rows = data.length;
