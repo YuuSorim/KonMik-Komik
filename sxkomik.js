@@ -1,7 +1,7 @@
 // ID: ext_sxkomik
 // NAME: SXKomik
 // TYPE: comic
-// VERSION: 1.0.0
+// VERSION: 1.0.1
 // COLOR: #EC4899
 // ICON: https://www.sxkomik.art/images/logo.png
 // REFERER: https://www.sxkomik.art/
@@ -10,7 +10,9 @@ const BASE = 'https://www.sxkomik.art';
 const HEADERS = {
   'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36',
   'Referer': BASE + '/',
-  'Accept': 'text/html,application/xhtml+xml,*/*'
+  'Accept': 'text/html,application/xhtml+xml,*/*',
+  'Accept-Language': 'id-ID,id;q=0.9,en;q=0.8',
+  'Accept-Encoding': 'gzip, identity'
 };
 
 // Judul atau genre bertag konten seksual yang melibatkan anak disembunyikan dan tidak dapat dibuka.
@@ -81,6 +83,20 @@ function parseCards(html) {
       chapter: text(first(/space-x-2 text-white">([^<]*)</, c))
     });
   }
+  if (out.length) return out;
+
+  // Cadangan: tautan /slug yang membungkus gambar sampul (tidak bergantung pada nama kelas)
+  const re = /<a [^>]*href="(\/[a-z0-9][a-z0-9\-]*)"[^>]*>\s*<div[^>]*>\s*(<img\b[^>]*>)/g;
+  let m;
+  while ((m = re.exec(html)) !== null) {
+    const slug = m[1].replace(/^\//, '');
+    if (seen[slug] || /^(all|bookmark|dmca|contact-us|privacy-policy|genre|list|search|read)$/.test(slug)) continue;
+    const title = decodeEntities(first(/\salt="([^"]*)"/, m[2]));
+    const sm = /\s(?:data-src|src)="(https?:[^"]+)"/.exec(m[2]);
+    if (!title || title === 'Ads' || !sm) continue;
+    seen[slug] = true;
+    out.push({ slug: slug, title: title, cover: abs(sm[1]), type: '', rating: '', chapter: '' });
+  }
   return out;
 }
 
@@ -97,7 +113,12 @@ var KonmikExtension = {
       url = BASE + '/list/' + sort + (page > 1 ? '/' + page : '');
     }
     const html = await getText(url);
-    const list = parseCards(html)
+    const cards = parseCards(html);
+    if (!cards.length && !q) {
+      const head = html.replace(/\s+/g, ' ').substring(0, 160);
+      throw new Error('Halaman daftar tidak berisi komik (' + html.length + ' karakter, awal: ' + head + ')');
+    }
+    const list = cards
       .filter((m) => !BLOCKED.test(m.title))
       .map((m) => ({
         id: m.slug,
