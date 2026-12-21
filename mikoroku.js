@@ -12,6 +12,11 @@
 
 const FS = 'https://firestore.googleapis.com/v1/projects/mikoroku/databases/(default)/documents';
 const PAGE_SIZE = 24;
+const LIST_FIELDS = ['id', 'slug', 'title', 'altTitle', 'cover', 'lastChapter', 'rating', 'type',
+    'genres', 'tags', 'femaleTags', 'maleTags', 'isDraft', 'isCatalogTombstone', 'latestUpdate', 'updatedAt'];
+function selectFields() {
+    return { fields: LIST_FIELDS.map(function (f) { return { fieldPath: f }; }) };
+}
 const QUOTA_MSG = 'Jatah baca database Mikoroku sedang habis (429). Ini dari sisi situs, bukan ekstensi. Coba lagi nanti.';
 const CACHE_MS = 10 * 60 * 1000;
 const _cache = {};
@@ -54,6 +59,20 @@ async function fsRequest(url, options) {
     return v;
 }
 
+// Parser longgar: membuang karakter kontrol, dan menyelamatkan array runQuery yang terpotong.
+function parseJsonLoose(text) {
+    try { return JSON.parse(text); } catch (e) {}
+    const cleaned = String(text).replace(/[\u0000-\u001f]/g, ' ');
+    try { return JSON.parse(cleaned); } catch (e) {}
+    if (cleaned.charAt(0) === '[') {
+        const cut = cleaned.lastIndexOf('},{"document"');
+        if (cut > 0) {
+            try { return JSON.parse(cleaned.slice(0, cut + 1) + ']'); } catch (e) {}
+        }
+    }
+    throw new Error('parse gagal');
+}
+
 async function fsRequestRaw(url, options) {
     const opts = Object.assign({ headers: Object.assign({}, headers, { 'Accept': 'application/json' }) }, options || {});
     if (opts.body) opts.headers['Content-Type'] = 'application/json';
@@ -65,7 +84,7 @@ async function fsRequestRaw(url, options) {
     }
     if (!res.ok) throw new Error('HTTP ' + res.status + ': ' + String(text).slice(0, 200));
     try {
-        return JSON.parse(text);
+        return parseJsonLoose(text);
     } catch (e) {
         throw new Error('Respons bukan JSON (status ' + res.status + ', ' + String(text).length + ' karakter): ' + String(text).slice(0, 300));
     }
@@ -85,7 +104,11 @@ async function runQuery(structuredQuery) {
             if (row.error.code === 429 || row.error.status === 'RESOURCE_EXHAUSTED') throw new Error(QUOTA_MSG);
             throw new Error('Firestore: ' + JSON.stringify(row.error).slice(0, 300));
         }
-        if (row.document) docs.push(unwrap(row.document.fields));
+        if (row.document) {
+            const dd = unwrap(row.document.fields);
+            dd._id = String(row.document.name || '').split('/').pop();
+            docs.push(dd);
+        }
     }
     docs._rows = data.length;
     return docs;
@@ -117,7 +140,7 @@ function isAllowed(d) {
 
 function toItem(d) {
     return {
-        id: d.slug || d.id,
+        id: d._id || d.slug || d.id,
         title: String(d.title).trim(),
         cover_url: d.cover || (d.covers && d.covers[0]) || '',
         latest_chapter: d.lastChapter ? 'Ch. ' + d.lastChapter : '',
@@ -156,6 +179,7 @@ function titleCase(s) {
 
 function prefixQuery(q, limit, offset) {
     return {
+        select: selectFields(),
         from: [{ collectionId: 'manga' }],
         where: {
             compositeFilter: {
@@ -174,6 +198,7 @@ function prefixQuery(q, limit, offset) {
 
 function sortQuery(field, limit, offset) {
     return {
+        select: selectFields(),
         from: [{ collectionId: 'manga' }],
         orderBy: [{ field: { fieldPath: field }, direction: 'DESCENDING' }],
         limit: limit,
@@ -229,7 +254,7 @@ var KonmikExtension = {
         const seenIds = {};
         let token = '';
         for (let i = 0; i < 20; i++) {
-            const url = FS + '/manga/' + safeSlug + '/chapters?pageSize=300' +
+            const url = FS + '/manga/' + safeSlug + '/chapters?pageSize=300&mask.fieldPaths=title&mask.fieldPaths=order&mask.fieldPaths=date&mask.fieldPaths=isDraft' +
                 (token ? '&pageToken=' + encodeURIComponent(token) : '');
             const data = await fsRequest(url);
             for (const c of (data.documents || [])) {
