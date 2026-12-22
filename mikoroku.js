@@ -1,7 +1,7 @@
 // ID: ext_mikoroku
 // NAME: Mikoroku (ID)
 // TYPE: comic
-// VERSION: 1.0.0
+// VERSION: 1.1.0
 // COLOR: #C9A0FF
 // ICON: https://www.google.com/s2/favicons?domain=mikoroku.com&sz=64
 // REFERER: https://mikoroku.com/
@@ -13,7 +13,8 @@
 const FS = 'https://firestore.googleapis.com/v1/projects/mikoroku/databases/(default)/documents';
 const PAGE_SIZE = 24;
 const LIST_FIELDS = ['id', 'slug', 'title', 'altTitle', 'cover', 'lastChapter', 'rating', 'type',
-    'genres', 'tags', 'femaleTags', 'maleTags', 'isDraft', 'isCatalogTombstone', 'latestUpdate', 'updatedAt'];
+    'genres', 'tags', 'femaleTags', 'maleTags', 'isDraft', 'isCatalogTombstone', 'latestUpdate', 'updatedAt',
+    'covers', 'chapterCount', 'source', 'origin'];
 function selectFields() {
     return { fields: LIST_FIELDS.map(function (f) { return { fieldPath: f }; }) };
 }
@@ -59,15 +60,52 @@ async function fsRequest(url, options) {
     return v;
 }
 
-// Parser longgar: membuang karakter kontrol, dan menyelamatkan array runQuery yang terpotong.
+// Parser longgar: coba beberapa cara, lalu selamatkan data per baris/dokumen.
+function tryParse(text) {
+    const attempts = [
+        function (t) { return t; },
+        function (t) { return t.replace(/[\u0000-\u001f]/g, ' '); },
+        function (t) { return t.replace(/[^\x20-\x7e]/g, ' '); },
+    ];
+    for (let i = 0; i < attempts.length; i++) {
+        try { return { ok: true, v: JSON.parse(attempts[i](text)) }; } catch (e) {}
+    }
+    return { ok: false };
+}
+
+function parseSegments(text, marker, tailCut) {
+    const parts = String(text).split(marker);
+    const out = [];
+    let failed = 0;
+    for (let i = 1; i < parts.length; i++) {
+        const seg = (marker + parts[i]).replace(/[,\]\s]+$/, '');
+        let r = tryParse(seg);
+        if (!r.ok && tailCut) {
+            const m = seg.match(/^[\s\S]*?"updateTime":"[^"]*"\}/);
+            if (m) r = tryParse(m[0]);
+        }
+        if (r.ok) out.push(r.v); else failed++;
+    }
+    out._failed = failed;
+    return out;
+}
+
 function parseJsonLoose(text) {
-    try { return JSON.parse(text); } catch (e) {}
-    const cleaned = String(text).replace(/[\u0000-\u001f]/g, ' ');
-    try { return JSON.parse(cleaned); } catch (e) {}
-    if (cleaned.charAt(0) === '[') {
-        const cut = cleaned.lastIndexOf('},{"document"');
-        if (cut > 0) {
-            try { return JSON.parse(cleaned.slice(0, cut + 1) + ']'); } catch (e) {}
+    const r = tryParse(text);
+    if (r.ok) return r.v;
+    const t = String(text);
+    // Hasil runQuery: array baris {"document":{...}}
+    if (t.indexOf('{"document":{"name"') >= 0) {
+        const rows = parseSegments(t, '{"document":{"name"');
+        // marker dipotong: isi baris sudah memuat awalan lengkap
+        if (rows.length) return rows;
+    }
+    // Hasil list dokumen: {"documents":[{"name":...},...]}
+    if (t.indexOf('"documents"') >= 0) {
+        const docs = parseSegments(t, '{"name":"projects/', true);
+        if (docs.length) {
+            const tk = t.match(/"nextPageToken":"([^"]+)"/);
+            return { documents: docs, nextPageToken: tk ? tk[1] : undefined };
         }
     }
     throw new Error('parse gagal');
@@ -252,20 +290,26 @@ var KonmikExtension = {
         // Ambil semua bab (maks. 300 per halaman, ikuti nextPageToken).
         const raw = [];
         const seenIds = {};
-        let token = '';
-        for (let i = 0; i < 20; i++) {
-            const url = FS + '/manga/' + safeSlug + '/chapters?pageSize=300&mask.fieldPaths=title&mask.fieldPaths=order&mask.fieldPaths=date&mask.fieldPaths=isDraft' +
-                (token ? '&pageToken=' + encodeURIComponent(token) : '');
-            const data = await fsRequest(url);
-            for (const c of (data.documents || [])) {
-                const f = unwrap(c.fields);
-                const cid = c.name.split('/').pop();
-                if (f.isDraft || seenIds[cid]) continue;
-                seenIds[cid] = true;
-                raw.push({ cid: cid, f: f });
+        let chapterError = '';
+        try {
+            let token = '';
+            for (let i = 0; i < 20; i++) {
+                const url = FS + '/manga/' + safeSlug + '/chapters?pageSize=300&mask.fieldPaths=title&mask.fieldPaths=order&mask.fieldPaths=date&mask.fieldPaths=isDraft' +
+                    (token ? '&pageToken=' + encodeURIComponent(token) : '');
+                const data = await fsRequest(url);
+                for (const c of (data.documents || [])) {
+                    const f = unwrap(c.fields);
+                    const cid = c.name.split('/').pop();
+                    if (f.isDraft || seenIds[cid]) continue;
+                    seenIds[cid] = true;
+                    raw.push({ cid: cid, f: f });
+                }
+                token = data.nextPageToken;
+                if (!token) break;
             }
-            token = data.nextPageToken;
-            if (!token) break;
+        } catch (e) {
+            chapterError = String((e && e.message) || e);
+            if (chapterError.indexOf('Jatah baca') === 0) throw e; // kuota: tampilkan apa adanya
         }
 
         const numOf = function (c) {
@@ -285,10 +329,16 @@ var KonmikExtension = {
             };
         });
 
+        let diag = '';
+        if (chapters.length === 0) {
+            diag = '[Diagnosa] Bab ditemukan: 0. chapterCount=' + d.chapterCount + ', source=' + d.source +
+                ', origin=' + d.origin + (chapterError ? ', error=' + chapterError.slice(0, 160) : '') + '\n\n';
+        }
+
         return {
             title: d.title || slug,
             cover_url: d.cover || (d.covers && d.covers[0]) || '',
-            description: stripHtml(d.desc) || 'Tidak ada deskripsi.',
+            description: diag + (stripHtml(d.desc) || 'Tidak ada deskripsi.'),
             author: d.author || '-',
             artist: d.artist || d.author || '-',
             rating: d.rating != null ? String(d.rating) : '-',
