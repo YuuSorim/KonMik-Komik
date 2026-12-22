@@ -1,7 +1,7 @@
 // ID: ext_mikoroku
 // NAME: Mikoroku (ID)
 // TYPE: comic
-// VERSION: 1.2.1
+// VERSION: 1.2.2
 // COLOR: #C9A0FF
 // ICON: https://www.google.com/s2/favicons?domain=mikoroku.com&sz=64
 // REFERER: https://mikoroku.com/
@@ -252,30 +252,49 @@ function normTitle(t) {
     return String(t || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 }
 
-async function bloggerJson(url) {
+async function bloggerText(url) {
     const res = await fetch(url, { headers: headers });
     if (!res.ok) throw new Error('Blogger HTTP ' + res.status);
-    const text = await res.text();
-    const a = text.indexOf('{');
-    const b = text.lastIndexOf('}');
-    if (a < 0 || b <= a) throw new Error('Blogger: respons kosong');
-    return parseJsonLoose(text.slice(a, b + 1));
+    return await res.text();
 }
 
-function bloggerPostId(entry) {
-    const id = (entry.id && entry.id.$t) || '';
-    const m = id.match(/post-(\d+)/);
-    return m ? m[1] : '';
+function unescapeJsonText(t) {
+    return String(t).replace(/\\u0026/g, '&').replace(/\\u003d/g, '=').replace(/\\u003c/g, '<').replace(/\\u003e/g, '>').replace(/\\\//g, '/');
 }
 
-function bloggerImages(entry) {
-    const html = (entry.content && entry.content.$t) || '';
+function decodeJsonString(raw) {
+    try { return JSON.parse('"' + raw + '"'); } catch (e) { return String(raw).replace(/\\"/g, '"'); }
+}
+
+// Pecah teks feed Blogger menjadi entri tanpa JSON.parse (respons bisa sangat besar).
+function bloggerEntries(text) {
+    const re = /"id"\s*:\s*\{\s*"\$t"\s*:\s*"tag:blogger\.com,1999:blog-\d+\.post-(\d+)"\s*\}/g;
+    const marks = [];
+    let m;
+    while ((m = re.exec(text)) !== null) marks.push({ pid: m[1], at: m.index });
+    const out = [];
+    for (let i = 0; i < marks.length; i++) {
+        const seg = text.slice(marks[i].at, i + 1 < marks.length ? marks[i + 1].at : text.length);
+        const tm = seg.match(/"title"\s*:\s*\{[^{}]*?"\$t"\s*:\s*"((?:[^"\\]|\\.)*)"/);
+        const pm = seg.match(/"published"\s*:\s*\{\s*"\$t"\s*:\s*"([^"]+)"/);
+        out.push({
+            pid: marks[i].pid,
+            title: tm ? decodeJsonString(tm[1]) : '',
+            published: pm ? pm[1] : '',
+        });
+    }
+    return out;
+}
+
+// Ambil URL gambar dari tag <img> di teks feed (tanpa JSON.parse).
+function bloggerImagesFromText(text) {
     const out = [];
     const seen = {};
-    const re = /<img[^>]+src=["']([^"']+)["']/gi;
-    let m;
-    while ((m = re.exec(html)) !== null) {
-        const u = m[1];
+    const tags = String(text).match(/<img\b[^>]*>/gi) || [];
+    for (const tag of tags) {
+        const m = tag.match(/\bsrc=\\*["']([^"'\\\s>]+)/i);
+        if (!m) continue;
+        const u = unescapeJsonText(m[1]);
         if (!seen[u]) { seen[u] = true; out.push(u); }
     }
     return out;
@@ -299,36 +318,32 @@ function searchQueries(comicTitle) {
     return out;
 }
 
-// Ambil daftar bab komik dari Blogger berdasarkan judulnya.
-async function bloggerChapters(comicTitle, slug) {
+// Ambil daftar bab komik dari Blogger berdasarkan judulnya. info (opsional) diisi catatan teknis.
+async function bloggerChapters(comicTitle, info) {
     const matcher = titleMatcher(comicTitle);
     if (!matcher) return [];
     const queries = searchQueries(comicTitle);
     for (let qi = 0; qi < queries.length; qi++) {
         const found = [];
         const seen = {};
-        for (let page = 0; page < 3; page++) {
-            const url = BLOG + '/feeds/posts/default?alt=json-in-script&max-results=500&start-index=' + (page * 500 + 1) +
+        let fetched = 0;
+        for (let page = 0; page < 8; page++) {
+            const url = BLOG + '/feeds/posts/summary?alt=json-in-script&max-results=50&start-index=' + (page * 50 + 1) +
                 '&q=' + encodeURIComponent(queries[qi]) + '&callback=cb';
-            const j = await bloggerJson(url);
-            const entries = (j.feed && j.feed.entry) || [];
+            const text = await bloggerText(url);
+            const entries = bloggerEntries(text);
+            fetched += entries.length;
             for (const e of entries) {
-                const title = (e.title && e.title.$t) || '';
-                if (!matcher.test(normTitle(title))) continue; // judul bab harus diawali judul komik
-                const pid = bloggerPostId(e);
-                if (!pid || seen[pid]) continue;
-                seen[pid] = true;
-                const nm = title.match(/chapter\s*([0-9]+(?:\.[0-9]+)?)/i) || title.match(/(?:bab|ch\.?|ep(?:isode)?)\s*([0-9]+(?:\.[0-9]+)?)/i);
+                if (!matcher.test(normTitle(e.title))) continue; // judul bab harus diawali judul komik
+                if (seen[e.pid]) continue;
+                seen[e.pid] = true;
+                const nm = e.title.match(/chapter\s*([0-9]+(?:\.[0-9]+)?)/i) || e.title.match(/(?:bab|ch\.?|ep(?:isode)?)\s*([0-9]+(?:\.[0-9]+)?)/i);
                 const num = nm ? parseFloat(nm[1]) : NaN;
-                found.push({
-                    id: 'bl|' + pid,
-                    title: nm ? 'Chapter ' + nm[1] : title,
-                    num: num,
-                    published: (e.published && e.published.$t) || '',
-                });
+                found.push({ id: 'bl|' + e.pid, title: nm ? 'Chapter ' + nm[1] : e.title, num: num, published: e.published });
             }
-            if (entries.length < 500) break;
+            if (entries.length < 50) break;
         }
+        if (info) info.push('q="' + queries[qi].slice(0, 40) + '" entri=' + fetched + ' cocok=' + found.length);
         if (found.length === 0) continue;
         found.sort(function (a, b) {
             if (!isNaN(a.num) && !isNaN(b.num) && a.num !== b.num) return b.num - a.num;
@@ -377,6 +392,19 @@ var KonmikExtension = {
     },
 
     async getDetail(slug) {
+        try {
+            return await KonmikExtension._getDetail(slug);
+        } catch (e) {
+            const msg = String((e && e.message) || e);
+            if (msg.indexOf('Jatah baca') === 0) throw e; // kuota: tampilkan apa adanya
+            return {
+                title: slug, cover_url: '', author: '-', artist: '-', rating: '-', views: '-', genres: [], chapters: [],
+                description: '[Info teknis] Gagal memuat detail: ' + msg.slice(0, 300),
+            };
+        }
+    },
+
+    async _getDetail(slug) {
         if (slug.startsWith('http')) {
             slug = slug.replace(/\/+$/, '').split('/').pop();
         }
@@ -426,17 +454,24 @@ var KonmikExtension = {
             };
         });
 
+        const note = [];
         if (chapters.length === 0 && d.title) {
             try {
-                const bl = await bloggerChapters(d.title, slug);
+                const bl = await bloggerChapters(d.title, note);
                 for (const c of bl) chapters.push(c);
-            } catch (e) { /* abaikan: tampilkan daftar kosong */ }
+            } catch (e) {
+                note.push('Blogger error: ' + String((e && e.message) || e).slice(0, 160));
+            }
         }
+        const info = chapters.length === 0
+            ? '[Info teknis] Bab 0. Firebase chapterCount=' + d.chapterCount + (chapterError ? ', error=' + chapterError.slice(0, 120) : '') +
+              (note.length ? '; ' + note.join('; ') : '') + '\n\n'
+            : '';
 
         return {
             title: d.title || slug,
             cover_url: (d.covers && d.covers[0]) || d.cover || '',
-            description: stripHtml(d.desc) || 'Tidak ada deskripsi.',
+            description: info + (stripHtml(d.desc) || 'Tidak ada deskripsi.'),
             author: d.author || '-',
             artist: d.artist || d.author || '-',
             rating: d.rating != null ? String(d.rating) : '-',
@@ -449,10 +484,10 @@ var KonmikExtension = {
     async getChapterImages(endpoint) {
         if (String(endpoint).indexOf('bl|') === 0) {
             const pid = String(endpoint).slice(3);
-            const j = await bloggerJson(BLOG + '/feeds/posts/default/' + pid + '?alt=json-in-script&callback=cb');
-            const entry = j.entry || (j.feed && j.feed.entry && j.feed.entry[0]);
-            if (!entry) throw new Error('Bab tidak ditemukan di Blogger');
-            return bloggerImages(entry);
+            const text = await bloggerText(BLOG + '/feeds/posts/default/' + pid + '?alt=json-in-script&callback=cb');
+            const imgs = bloggerImagesFromText(text);
+            if (!imgs.length) throw new Error('Tidak ada gambar di bab ini (Blogger)');
+            return imgs;
         }
         const parts = String(endpoint).split('|');
         const slug = parts[0];
