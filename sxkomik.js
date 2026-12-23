@@ -1,12 +1,13 @@
 // ID: ext_sxkomik
 // NAME: SXKomik
 // TYPE: comic
-// VERSION: 1.0.1
+// VERSION: 1.0.2
 // COLOR: #EC4899
-// ICON: https://www.sxkomik.art/images/logo.png
+// ICON: https://www.google.com/s2/favicons?domain=sxkomik.art&sz=64
 // REFERER: https://www.sxkomik.art/
 
 const BASE = 'https://www.sxkomik.art';
+const DOMAINS = [BASE, 'https://sxkomik.link']; // alamat resmi cadangan yang ditautkan di situsnya
 const HEADERS = {
   'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36',
   'Referer': BASE + '/',
@@ -22,6 +23,25 @@ async function getText(url) {
   const res = await fetch(url, { headers: HEADERS });
   if (!res.ok) throw new Error('HTTP ' + res.status + ' ' + url);
   return await res.text();
+}
+
+function isChallenge(html) {
+  return html.length < 30000 && /Just a moment|Attention Required|Checking your browser|cf-chl|challenge-platform/i.test(html);
+}
+
+// Mengambil halaman dari alamat utama; bila ditahan pemeriksaan keamanan, coba alamat resmi lainnya.
+async function getPage(path) {
+  let lastErr = '';
+  for (const d of DOMAINS) {
+    try {
+      const html = await getText(d + path);
+      if (isChallenge(html)) { lastErr = 'pemeriksaan keamanan di ' + d.replace(/^https?:\/\//, ''); continue; }
+      return html;
+    } catch (e) {
+      lastErr = String((e && e.message) || e).substring(0, 60);
+    }
+  }
+  throw new Error('Situs menahan aplikasi dengan pemeriksaan keamanan (Cloudflare) atau tidak merespons (' + lastErr + '). Coba lagi nanti.');
 }
 
 function decodeEntities(s) {
@@ -104,15 +124,15 @@ var KonmikExtension = {
   async getList(page, query, filters) {
     page = page || 1;
     const q = (query || '').trim();
-    let url;
+    let path;
     if (q) {
       if (page > 1) return { manga_list: [] }; // hasil pencarian hanya satu halaman
-      url = BASE + '/search?q=' + encodeURIComponent(q);
+      path = '/search?q=' + encodeURIComponent(q);
     } else {
       const sort = filters && filters.sort === 'popular' ? 'popular' : 'latest';
-      url = BASE + '/list/' + sort + (page > 1 ? '/' + page : '');
+      path = '/list/' + sort + (page > 1 ? '/' + page : '');
     }
-    const html = await getText(url);
+    const html = await getPage(path);
     const cards = parseCards(html);
     if (!cards.length && !q) {
       const head = html.replace(/\s+/g, ' ').substring(0, 160);
@@ -133,7 +153,7 @@ var KonmikExtension = {
 
   async getDetail(slug) {
     slug = String(slug).replace(/^\//, '');
-    const html = await getText(BASE + '/' + slug);
+    const html = await getPage('/' + slug);
 
     const title = text(first(/<h1[^>]*>([\s\S]*?)<\/h1>/, html));
     if (!title) throw new Error('Komik tidak ditemukan');
@@ -199,7 +219,7 @@ var KonmikExtension = {
 
   async getChapterImages(endpoint) {
     const path = endpoint.indexOf('http') === 0 ? endpoint.replace(/^https?:\/\/[^/]+/i, '') : endpoint;
-    const html = await getText(BASE + path);
+    const html = await getPage(path);
     const images = [];
     const seen = {};
     const tre = /<img\b[^>]*>/gi;
