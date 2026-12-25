@@ -1,241 +1,269 @@
 // ID: ext_sxkomik
-// NAME: SXKomik
+// NAME: SXKomik (ID)
 // TYPE: comic
-// VERSION: 1.0.2
-// COLOR: #EC4899
-// ICON: https://www.google.com/s2/favicons?domain=sxkomik.art&sz=64
+// VERSION: 1.0.1
+// COLOR: #D81B60
+// ICON: https://www.sxkomik.art/images/logo.png
 // REFERER: https://www.sxkomik.art/
 
-const BASE = 'https://www.sxkomik.art';
-const DOMAINS = [BASE, 'https://sxkomik.link']; // alamat resmi cadangan yang ditautkan di situsnya
+const SITE = 'https://www.sxkomik.art';
+const TIMEOUT = 40000; // sengaja longgar untuk koneksi lambat
 const HEADERS = {
   'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36',
-  'Referer': BASE + '/',
-  'Accept': 'text/html,application/xhtml+xml,*/*',
-  'Accept-Language': 'id-ID,id;q=0.9,en;q=0.8',
-  'Accept-Encoding': 'gzip, identity'
+  'Referer': SITE + '/',
+  'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+  'Accept-Language': 'id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7'
 };
 
-// Judul atau genre bertag konten seksual yang melibatkan anak disembunyikan dan tidak dapat dibuka.
+// Komik bertag/berjudul konten seksual yang melibatkan anak disembunyikan dan tidak dapat dibuka.
 const BLOCKED = /\b(loli|lolicon|shota|shotacon|toddlercon|babycon)\b/i;
 
-async function getText(url) {
-  const res = await fetch(url, { headers: HEADERS });
-  if (!res.ok) throw new Error('HTTP ' + res.status + ' ' + url);
-  return await res.text();
+// Alamat satu segmen yang BUKAN halaman komik
+const RESERVED = ['all', 'bookmark', 'genre', 'list', 'read', 'dmca', 'privacy-policy', 'contact-us', 'pasang-iklan', 'install_app', 'search', 'login', 'register', 'images', 'sitemap', 'sitemap.xml', 'robots.txt', 'logo.png'];
+
+function withTimeout(p, ms) {
+  if (typeof setTimeout !== 'function') return p;
+  return new Promise(function (resolve, reject) {
+    const t = setTimeout(function () { reject(new Error('timeout ' + Math.round(ms / 1000) + ' dtk')); }, ms);
+    p.then(function (v) { clearTimeout(t); resolve(v); }, function (e) { clearTimeout(t); reject(e); });
+  });
 }
 
-function isChallenge(html) {
-  return html.length < 30000 && /Just a moment|Attention Required|Checking your browser|cf-chl|challenge-platform/i.test(html);
-}
-
-// Mengambil halaman dari alamat utama; bila ditahan pemeriksaan keamanan, coba alamat resmi lainnya.
-async function getPage(path) {
-  let lastErr = '';
-  for (const d of DOMAINS) {
-    try {
-      const html = await getText(d + path);
-      if (isChallenge(html)) { lastErr = 'pemeriksaan keamanan di ' + d.replace(/^https?:\/\//, ''); continue; }
-      return html;
-    } catch (e) {
-      lastErr = String((e && e.message) || e).substring(0, 60);
-    }
-  }
-  throw new Error('Situs menahan aplikasi dengan pemeriksaan keamanan (Cloudflare) atau tidak merespons (' + lastErr + '). Coba lagi nanti.');
+async function fetchHtml(url) {
+  const res = await withTimeout(fetch(url, { headers: HEADERS }), TIMEOUT);
+  if (!res.ok) throw new Error('HTTP ' + res.status + ' saat memuat ' + url);
+  return await withTimeout(res.text(), TIMEOUT);
 }
 
 function decodeEntities(s) {
-  return String(s == null ? '' : s)
-    .replace(/&#x([0-9a-fA-F]+);/g, (m, h) => String.fromCharCode(parseInt(h, 16)))
-    .replace(/&#(\d+);/g, (m, n) => String.fromCharCode(parseInt(n, 10)))
-    .replace(/&quot;/g, '"').replace(/&apos;/g, "'")
-    .replace(/&lt;/g, '<').replace(/&gt;/g, '>')
-    .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&');
+  return String(s)
+    .replace(/&#(\d+);/g, function (m, n) { return String.fromCharCode(parseInt(n, 10)); })
+    .replace(/&#x([0-9a-f]+);/gi, function (m, n) { return String.fromCharCode(parseInt(n, 16)); })
+    .replace(/&nbsp;/g, ' ').replace(/&quot;/g, '"').replace(/&apos;/g, "'")
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
 }
 
-function text(s) {
-  return decodeEntities(String(s == null ? '' : s).replace(/<!--[\s\S]*?-->/g, '').replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
+function cleanText(s) {
+  if (!s) return '';
+  return decodeEntities(String(s).replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<style[\s\S]*?<\/style>/gi, ' ').replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, ' '))
+    .replace(/[ \t\u00a0]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
-function abs(u) {
-  if (!u) return '';
-  u = decodeEntities(u).trim();
-  if (u.indexOf('//') === 0) return 'https:' + u;
-  if (u.charAt(0) === '/') return BASE + u;
-  return u.replace(/^http:\/\//i, 'https://');
+function getAttr(tag, name) {
+  const m = tag.match(new RegExp('(?:^|\\s)' + name + '\\s*=\\s*["\']([^"\']*)["\']', 'i'));
+  return m ? m[1] : '';
 }
 
-function first(re, str, def) {
-  const m = re.exec(str);
-  return m && m[1] != null ? m[1] : (def === undefined ? '' : def);
-}
-
-// Mengambil satu <img ...> pertama yang punya atribut src berupa URL penuh
-function imgSrc(html) {
-  const tag = /<img\b[^>]*>/i.exec(html);
-  if (!tag) return '';
-  const m = /\s(?:data-src|src)="(https?:[^"]+)"/.exec(tag[0]) || /\ssrc="([^"]+)"/.exec(tag[0]);
-  return m ? abs(m[1]) : '';
-}
-
-function parseCards(html) {
-  const out = [];
-  const seen = {};
-  const parts = html.split('<div class="group flex-shrink-0">');
-  for (let i = 1; i < parts.length; i++) {
-    const c = parts[i];
-    const href = first(/<a href="(\/[^"?#]+)"/, c);
-    if (!href || seen[href]) continue;
-    const slug = href.replace(/^\//, '');
-    if (!slug || slug.indexOf('/') >= 0) continue;
-    let title = text(first(/line-clamp-2[^"]*">([\s\S]*?)<\/div>/, c));
-    if (!title) title = decodeEntities(first(/<img[^>]*\salt="([^"]*)"/, c));
-    const cover = imgSrc(c);
-    if (!title) continue;
-    seen[href] = true;
-    const type = text(first(/text-xs text-white flex items-center">([^<]*)</, c));
-    out.push({
-      slug: slug,
-      title: title,
-      cover: cover,
-      type: type,
-      rating: text(first(/<!-- -->\s*([\d.]+)/, c)),
-      chapter: text(first(/space-x-2 text-white">([^<]*)</, c))
-    });
+function imgFromTag(tag) {
+  const names = ['data-lazy-src', 'data-src', 'data-original', 'src'];
+  for (const n of names) {
+    const v = getAttr(tag, n);
+    if (v && v.indexOf('data:') !== 0 && !/\.svg(\?|$)/i.test(v)) {
+      const u = absUrl(decodeEntities(v).trim());
+      const w = u.match(/\/_next\/image\?url=([^&]+)/i);
+      if (w) { try { return decodeURIComponent(w[1]); } catch (e) { return u; } }
+      return u;
+    }
   }
-  if (out.length) return out;
+  return '';
+}
 
-  // Cadangan: tautan /slug yang membungkus gambar sampul (tidak bergantung pada nama kelas)
-  const re = /<a [^>]*href="(\/[a-z0-9][a-z0-9\-]*)"[^>]*>\s*<div[^>]*>\s*(<img\b[^>]*>)/g;
+function absUrl(u) {
+  if (!u) return '';
+  if (u.indexOf('//') === 0) return 'https:' + u;
+  if (u.charAt(0) === '/') return SITE + u;
+  return u;
+}
+
+// Mengembalikan slug komik dari alamat, atau '' kalau bukan halaman komik
+function slugFromHref(href) {
+  const u = absUrl(String(href || '').trim());
+  const m = u.match(/^https?:\/\/(?:www\.)?sxkomik\.art\/([^\/?#]+)\/?$/i);
+  if (!m) return '';
+  const slug = m[1];
+  if (RESERVED.indexOf(slug.toLowerCase()) >= 0 || slug.indexOf('.') >= 0) return '';
+  return slug;
+}
+
+function seriesUrl(idOrSlug) {
+  if (/^https?:\/\//i.test(idOrSlug)) return idOrSlug.replace(/\/+$/, '');
+  return SITE + '/' + String(idOrSlug).replace(/^\/+|\/+$/g, '');
+}
+
+// ---------- daftar komik ----------
+function parseCards(html) {
+  const order = [];
+  const info = {};
+  const re = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
   let m;
   while ((m = re.exec(html)) !== null) {
-    const slug = m[1].replace(/^\//, '');
-    if (seen[slug] || /^(all|bookmark|dmca|contact-us|privacy-policy|genre|list|search|read)$/.test(slug)) continue;
-    const title = decodeEntities(first(/\salt="([^"]*)"/, m[2]));
-    const sm = /\s(?:data-src|src)="(https?:[^"]+)"/.exec(m[2]);
-    if (!title || title === 'Ads' || !sm) continue;
-    seen[slug] = true;
-    out.push({ slug: slug, title: title, cover: abs(sm[1]), type: '', rating: '', chapter: '' });
+    const slug = slugFromHref(getAttr(m[1], 'href'));
+    if (!slug) continue;
+    if (!info[slug]) { info[slug] = { slug: slug, at: m.index, end: 0, title: '', cover: '' }; order.push(slug); }
+    const it = info[slug];
+    it.end = re.lastIndex;
+    const img = m[2].match(/<img\b[^>]*>/i);
+    if (img && !it.cover) it.cover = imgFromTag(img[0]);
+    const t = decodeEntities(getAttr(m[1], 'title')) || (img ? decodeEntities(getAttr(img[0], 'alt')) : '') || cleanText(m[2]);
+    if (t && !it.title && t.length > 1) it.title = t.replace(/\s+/g, ' ').trim();
   }
+  const list = [];
+  for (let i = 0; i < order.length; i++) {
+    const it = info[order[i]];
+    const next = i + 1 < order.length ? info[order[i + 1]].at : html.length;
+    if (!it.cover) {
+      // Cadangan: gambar kartu bisa berada di luar tautan; cari <img> di sekitar kartu ini
+      const from = i > 0 ? info[order[i - 1]].end : Math.max(0, it.at - 800);
+      const seg = html.substring(Math.max(from, it.at - 800), next);
+      const re2 = /<img\b[^>]*>/gi;
+      let im2;
+      while ((im2 = re2.exec(seg)) !== null) {
+        const u = imgFromTag(im2[0]);
+        if (u && !/logo|banner|histats|favicon/i.test(u)) { it.cover = u; break; }
+      }
+    }
+    const text = cleanText(html.substring(it.at, next));
+    const rating = (text.match(/(?:Manhwa|Manga|Manhua|Comic|Doujin|Webtoon)\s*[·•]\s*([\d.]+)/i) || text.match(/[·•]\s*([\d.]+)/) || [])[1] || '-';
+    const ch = (text.match(/Chapter\s*(\d+(?:\.\d+)?)/i) || [])[1];
+    const title = it.title || it.slug.replace(/-/g, ' ');
+    if (BLOCKED.test(title)) continue;
+    list.push({
+      id: SITE + '/' + it.slug,
+      title: title,
+      cover_url: it.cover,
+      latest_chapter: ch ? 'Ch. ' + ch : '',
+      rating: rating,
+      views: '-'
+    });
+  }
+  return list;
+}
+
+function listUrl(kind, page) {
+  return SITE + '/list/' + kind + (page > 1 ? '/' + page : '');
+}
+
+// ---------- detail ----------
+function parseChapters(html, slug) {
+  const out = [];
+  const seen = {};
+  const re = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
+  let m;
+  while ((m = re.exec(html)) !== null) {
+    const href = absUrl(getAttr(m[1], 'href'));
+    const hm = href.match(/\/read\/([^\/?#]+?)-chapter-(\d+(?:-\d+)?)\/?(?:[?#].*)?$/i);
+    if (!hm) continue;
+    if (slug && hm[1].toLowerCase() !== String(slug).toLowerCase()) continue;
+    const url = href.replace(/[?#].*$/, '').replace(/\/+$/, '');
+    const num = hm[2].replace('-', '.');
+    const text = cleanText(m[2]);
+    const date = (text.match(/(\d+\s*(?:detik|menit|jam|hari|minggu|bulan|tahun|seconds?|minutes?|hours?|days?|weeks?|months?|years?)\s*(?:yang\s*)?lalu)/i) || [])[1] || '-';
+    if (seen[url]) {
+      // tautan yang sama muncul lagi (misalnya tombol "Chapter baru"): lengkapi tanggalnya bila belum ada
+      if (date !== '-' && seen[url].date === '-') seen[url].date = date;
+      continue;
+    }
+    const item = { id: url, title: 'Chapter ' + num, endpoint: url, date: date, _n: parseFloat(num) };
+    seen[url] = item;
+    out.push(item);
+  }
+  out.sort(function (a, b) { return b._n - a._n; }); // terbaru di atas
+  out.forEach(function (c) { delete c._n; });
   return out;
 }
 
 var KonmikExtension = {
   async getList(page, query, filters) {
     page = page || 1;
-    const q = (query || '').trim();
-    let path;
-    if (q) {
-      if (page > 1) return { manga_list: [] }; // hasil pencarian hanya satu halaman
-      path = '/search?q=' + encodeURIComponent(q);
-    } else {
-      const sort = filters && filters.sort === 'popular' ? 'popular' : 'latest';
-      path = '/list/' + sort + (page > 1 ? '/' + page : '');
+    const q = (query || '').trim().toLowerCase();
+
+    if (!q) {
+      const kind = filters && filters.sort === 'popular' ? 'popular' : 'latest';
+      return { manga_list: parseCards(await fetchHtml(listUrl(kind, page))) };
     }
-    const html = await getPage(path);
-    const cards = parseCards(html);
-    if (!cards.length && !q) {
-      const head = html.replace(/\s+/g, ' ').substring(0, 160);
-      throw new Error('Halaman daftar tidak berisi komik (' + html.length + ' karakter, awal: ' + head + ')');
-    }
-    const list = cards
-      .filter((m) => !BLOCKED.test(m.title))
-      .map((m) => ({
-        id: m.slug,
-        title: m.title,
-        cover_url: m.cover,
-        latest_chapter: m.chapter,
-        rating: m.rating || '-',
-        views: '-'
-      }));
-    return { manga_list: list };
+
+    // Pencarian bawaan situs: /search?q=<kata>&page=<n>
+    const url = SITE + '/search?q=' + encodeURIComponent((query || '').trim()) + (page > 1 ? '&page=' + page : '');
+    return { manga_list: parseCards(await fetchHtml(url)) };
   },
 
-  async getDetail(slug) {
-    slug = String(slug).replace(/^\//, '');
-    const html = await getPage('/' + slug);
+  async getDetail(idOrSlug) {
+    const url = seriesUrl(idOrSlug);
+    const slug = url.replace(/^https?:\/\/[^\/]+\//, '');
+    const html = await fetchHtml(url);
 
-    const title = text(first(/<h1[^>]*>([\s\S]*?)<\/h1>/, html));
-    if (!title) throw new Error('Komik tidak ditemukan');
+    const title = cleanText((html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i) || [])[1] || '') || slug.replace(/-/g, ' ');
 
+    // Genre dari tautan /genre/<nama>
     const genres = [];
-    const gre = /<a href="\/genre\/[^"]+"[^>]*>\s*<div[^>]*>([\s\S]*?)<\/div>\s*<\/a>/g;
+    const gRe = /<a\b[^>]*href="[^"]*\/genre\/[^"\/?#]+"[^>]*>([\s\S]*?)<\/a>/gi;
     let g;
-    while ((g = gre.exec(html)) !== null) {
-      const name = text(g[1]);
+    while ((g = gRe.exec(html)) !== null) {
+      const name = cleanText(g[1]);
       if (name && genres.indexOf(name) < 0) genres.push(name);
     }
-    if (BLOCKED.test(title) || genres.some((n) => BLOCKED.test(n))) {
-      throw new Error('Komik ini disembunyikan.');
+    for (const name of genres) {
+      if (BLOCKED.test(name)) throw new Error('Komik ini disembunyikan oleh filter konten.');
     }
+    if (BLOCKED.test(title)) throw new Error('Komik ini disembunyikan oleh filter konten.');
 
-    // Kotak info: pasangan label - nilai (Status, Type, Author, ...)
-    const info = (label) => text(first(new RegExp('<span class="font-semibold">' + label + '</span><span[^>]*>([\\s\\S]*?)</span>'), html));
-    const rating = text(first(/Rating<span[^>]*>([\s\S]*?)<\/span>/, html));
-
-    // Sampul: gambar di kotak bersampul (alt="title"), cadangan: gambar besar pertama
+    // Cover: gambar berpola /01/<hex>.jpg, cadangan og:image
     let cover = '';
-    const cm = /<img[^>]*\salt="title"[^>]*>/.exec(html);
-    if (cm) cover = imgSrc(cm[0]);
-    if (!cover) cover = abs(first(/background-image:url\(&quot;(https?:[^&]+)&quot;\)/, html));
-
-    const description = text(first(/<div class="Sinopsis">[\s\S]*?<p[^>]*>([\s\S]*?)<\/p>/, html)) || 'Tidak ada deskripsi.';
-    const altTitle = text(first(/<div class="text-sm mt-4">([\s\S]*?)<\/div>/, html));
-
-    const chapters = [];
-    const seen = {};
-    const cre = /<a [^>]*href="(\/read\/[^"]+)"[^>]*>([\s\S]*?)<\/a>/g;
-    let c;
-    while ((c = cre.exec(html)) !== null) {
-      const href = c[1];
-      if (seen[href]) continue;
-      const spans = [];
-      const sre = /<span[^>]*>([\s\S]*?)<\/span>/g;
-      let s;
-      while ((s = sre.exec(c[2])) !== null) spans.push(text(s[1]));
-      // tombol "Chapter awal"/"Chapter baru" memakai teks yang sama dengan daftar; hanya ambil baris daftar
-      if (c[0].indexOf('justify-between') < 0) continue;
-      seen[href] = true;
-      chapters.push({
-        id: href,
-        title: spans[0] || 'Chapter',
-        endpoint: href,
-        date: spans[1] || '-'
-      });
+    const imgRe = /<img\b[^>]*>/gi;
+    let im;
+    while ((im = imgRe.exec(html)) !== null) {
+      const u = imgFromTag(im[0]);
+      if (u && /\/\d+\/[0-9a-f]{30,}(\.[a-z]+)?(\?|$)/i.test(u) && u.indexOf('/read/') < 0) { cover = u; break; }
     }
+    if (!cover) cover = absUrl((html.match(/property=["']og:image["'][^>]*content=["']([^"']+)["']/i) || [])[1] || '');
+
+    // Info singkat: Rating / Status / Type / Author
+    const h1At = html.search(/<h1/i);
+    const sinAt = html.search(/Sinopsis/i);
+    const infoText = cleanText(html.substring(h1At >= 0 ? h1At : 0, sinAt > h1At ? sinAt : Math.min(html.length, (h1At >= 0 ? h1At : 0) + 4000)));
+    const field = function (label, stop) {
+      const m = infoText.match(new RegExp(label + '\\s*[:\\n ]\\s*([^\\n]+?)\\s*(?=' + stop + '|\\n|$)', 'i'));
+      return m ? m[1].trim() : '';
+    };
+    const rating = (infoText.match(/Rating\s*[:\n ]\s*([\d.]+)/i) || [])[1] || '-';
+    const author = field('Author', 'Released|Total Chapter|Last Update|Dilihat') || '-';
+
+    let desc = '';
+    const sm = html.match(/class="Sinopsis"[^>]*>[\s\S]*?<p\b[^>]*>([\s\S]*?)<\/p>/i);
+    if (sm) desc = cleanText(sm[1]);
+    if (!desc) desc = cleanText((html.match(/name=["']description["'][^>]*content=["']([^"']*)["']/i) || [])[1] || '');
+    if (!desc) desc = 'Tidak ada deskripsi.';
 
     return {
       title: title,
       cover_url: cover,
-      description: (altTitle ? 'Judul lain: ' + altTitle + '\n\n' : '') + description,
-      author: info('Author') || '-',
-      artist: info('Author') || '-',
-      rating: rating || '-',
-      views: (info('Dilihat') || '-'),
-      genres: genres.length ? genres : ['Komik'],
-      chapters: chapters // urutan situs: terbaru di atas
+      description: desc,
+      author: author,
+      artist: author,
+      rating: rating,
+      views: '-',
+      genres: genres.length ? genres : ['Dewasa'],
+      chapters: parseChapters(html, slug)
     };
   },
 
   async getChapterImages(endpoint) {
-    const path = endpoint.indexOf('http') === 0 ? endpoint.replace(/^https?:\/\/[^/]+/i, '') : endpoint;
-    const html = await getPage(path);
-    const images = [];
+    const html = await fetchHtml(absUrl(endpoint));
+    const out = [];
     const seen = {};
-    const tre = /<img\b[^>]*>/gi;
-    let t;
-    while ((t = tre.exec(html)) !== null) {
-      const tag = t[0];
-      const sm = /\s(?:data-src|data-original|src)="(https?:[^"]+)"/.exec(tag);
-      if (!sm) continue;
-      const u = abs(sm[1]);
-      const alt = first(/\salt="([^"]*)"/, tag);
-      const isPage = /chapter/i.test(alt) || /\/\d{2}\/[0-9a-f]{40,}/.test(u);
-      if (!isPage || /sxkomik\.art\/(images|logo)|banner|\.svg|\/ads?\//i.test(u) || seen[u]) continue;
+    const re = /<img\b[^>]*>/gi;
+    let m;
+    while ((m = re.exec(html)) !== null) {
+      const tag = m[0];
+      const u = imgFromTag(tag);
+      if (!u || seen[u]) continue;
+      if (u.indexOf(SITE) === 0 || /histats|banner|logo|favicon|\/ads?\//i.test(u)) continue;
+      const looksPage = /\/\d+\/[0-9a-f]{30,}\.(?:jpe?g|png|webp|gif|avif)(\?|$)/i.test(u) || /chapter/i.test(getAttr(tag, 'alt') + ' ' + getAttr(tag, 'title'));
+      if (!looksPage) continue;
       seen[u] = true;
-      images.push(u);
+      out.push(u);
     }
-    if (!images.length) throw new Error('Gambar chapter belum tersedia di sumber.');
-    return images;
+    if (!out.length) throw new Error('Gambar chapter tidak ditemukan di halaman ini.');
+    return out;
   }
 };
