@@ -1,7 +1,7 @@
 // ID: ext_mikoroku
 // NAME: Mikoroku (ID)
 // TYPE: comic
-// VERSION: 1.2.3
+// VERSION: 1.2.4
 // COLOR: #C9A0FF
 // ICON: https://www.google.com/s2/favicons?domain=mikoroku.com&sz=64
 // REFERER: https://mikoroku.com/
@@ -76,13 +76,28 @@ function slowParse(src) {
             else break;
         }
     }
-    function str() {
+    // Tanda kutip dianggap penutup string hanya kalau diikuti struktur JSON yang masuk akal.
+    // Aplikasi kadang menyerahkan teks dengan \" yang sudah menjadi " polos di dalam string.
+    function isTerminator(pos, isKey) {
+        const after = src.slice(pos + 1, pos + 90);
+        const m = /^\s*([,}\]:])/.exec(after);
+        if (!m) return false;
+        if (m[1] === ':') return isKey;
+        if (m[1] !== ',') return !isKey;
+        if (isKey) return false;
+        return /^\s*,\s*(?:"[A-Za-z_$][\w$]*"\s*:|[\{\[])/.test(after);
+    }
+    function str(isKey) {
         i++; // lewati tanda kutip pembuka
         let out = '';
         let start = i;
         while (i < n) {
             const c = src.charAt(i);
-            if (c === '"') { out += src.slice(start, i); i++; return out; }
+            if (c === '"') {
+                if (isTerminator(i, isKey)) { out += src.slice(start, i); i++; return out; }
+                i++; // tanda kutip di dalam teks: ikut sebagai karakter biasa
+                continue;
+            }
             if (c === '\\') {
                 out += src.slice(start, i);
                 i++;
@@ -94,9 +109,8 @@ function slowParse(src) {
                 else if (e === 'f') out += '\f';
                 else if (e === 'u') {
                     const hex = src.slice(i + 1, i + 5);
-                    if (!/^[0-9a-fA-F]{4}$/.test(hex)) fail('escape \\u tidak valid');
-                    out += String.fromCharCode(parseInt(hex, 16));
-                    i += 4;
+                    if (/^[0-9a-fA-F]{4}$/.test(hex)) { out += String.fromCharCode(parseInt(hex, 16)); i += 4; }
+                    else out += 'u';
                 } else out += e; // \" \\ \/ dan lainnya
                 i++;
                 start = i;
@@ -118,7 +132,7 @@ function slowParse(src) {
                 ws();
                 if (src.charAt(i) === '}') { i++; return o; } // koma di akhir
                 if (src.charAt(i) !== '"') fail('kunci objek diharapkan');
-                const k = str();
+                const k = str(true);
                 ws();
                 if (src.charAt(i) !== ':') fail("':' diharapkan");
                 i++;
@@ -146,7 +160,7 @@ function slowParse(src) {
                 fail("',' atau ']' diharapkan");
             }
         }
-        if (c === '"') return str();
+        if (c === '"') return str(false);
         const rest = src.slice(i, i + 12);
         if (rest.indexOf('true') === 0) { i += 4; return true; }
         if (rest.indexOf('false') === 0) { i += 5; return false; }
