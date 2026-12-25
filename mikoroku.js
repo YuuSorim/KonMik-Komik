@@ -1,7 +1,7 @@
 // ID: ext_mikoroku
 // NAME: Mikoroku (ID)
 // TYPE: comic
-// VERSION: 1.2.2
+// VERSION: 1.2.3
 // COLOR: #C9A0FF
 // ICON: https://www.google.com/s2/favicons?domain=mikoroku.com&sz=64
 // REFERER: https://mikoroku.com/
@@ -60,17 +60,121 @@ async function fsRequest(url, options) {
     return v;
 }
 
+// Pembaca JSON buatan sendiri: dipakai kalau JSON.parse bawaan aplikasi gagal. Toleran terhadap
+// NaN/Infinity, koma di akhir, dan karakter kontrol mentah di dalam string.
+function slowParse(src) {
+    src = String(src);
+    const n = src.length;
+    let i = 0;
+    function fail(msg) {
+        throw new Error('JSON ' + msg + ' @' + i + ': ' + JSON.stringify(src.slice(Math.max(0, i - 30), i + 30)));
+    }
+    function ws() {
+        while (i < n) {
+            const c = src.charCodeAt(i);
+            if (c === 32 || c === 9 || c === 10 || c === 13 || c === 0xFEFF || c === 0xA0 || c === 0x2028 || c === 0x2029) i++;
+            else break;
+        }
+    }
+    function str() {
+        i++; // lewati tanda kutip pembuka
+        let out = '';
+        let start = i;
+        while (i < n) {
+            const c = src.charAt(i);
+            if (c === '"') { out += src.slice(start, i); i++; return out; }
+            if (c === '\\') {
+                out += src.slice(start, i);
+                i++;
+                const e = src.charAt(i);
+                if (e === 'n') out += '\n';
+                else if (e === 't') out += '\t';
+                else if (e === 'r') out += '\r';
+                else if (e === 'b') out += '\b';
+                else if (e === 'f') out += '\f';
+                else if (e === 'u') {
+                    const hex = src.slice(i + 1, i + 5);
+                    if (!/^[0-9a-fA-F]{4}$/.test(hex)) fail('escape \\u tidak valid');
+                    out += String.fromCharCode(parseInt(hex, 16));
+                    i += 4;
+                } else out += e; // \" \\ \/ dan lainnya
+                i++;
+                start = i;
+                continue;
+            }
+            i++;
+        }
+        fail('string tidak ditutup');
+    }
+    function val() {
+        ws();
+        const c = src.charAt(i);
+        if (c === '{') {
+            i++;
+            const o = {};
+            ws();
+            if (src.charAt(i) === '}') { i++; return o; }
+            for (;;) {
+                ws();
+                if (src.charAt(i) === '}') { i++; return o; } // koma di akhir
+                if (src.charAt(i) !== '"') fail('kunci objek diharapkan');
+                const k = str();
+                ws();
+                if (src.charAt(i) !== ':') fail("':' diharapkan");
+                i++;
+                o[k] = val();
+                ws();
+                const d = src.charAt(i);
+                if (d === ',') { i++; continue; }
+                if (d === '}') { i++; return o; }
+                fail("',' atau '}' diharapkan");
+            }
+        }
+        if (c === '[') {
+            i++;
+            const a = [];
+            ws();
+            if (src.charAt(i) === ']') { i++; return a; }
+            for (;;) {
+                ws();
+                if (src.charAt(i) === ']') { i++; return a; }
+                a.push(val());
+                ws();
+                const d = src.charAt(i);
+                if (d === ',') { i++; continue; }
+                if (d === ']') { i++; return a; }
+                fail("',' atau ']' diharapkan");
+            }
+        }
+        if (c === '"') return str();
+        const rest = src.slice(i, i + 12);
+        if (rest.indexOf('true') === 0) { i += 4; return true; }
+        if (rest.indexOf('false') === 0) { i += 5; return false; }
+        if (rest.indexOf('null') === 0) { i += 4; return null; }
+        if (rest.indexOf('NaN') === 0) { i += 3; return NaN; }
+        if (rest.indexOf('-Infinity') === 0) { i += 9; return -Infinity; }
+        if (rest.indexOf('Infinity') === 0) { i += 8; return Infinity; }
+        const m = /^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/.exec(src.slice(i, i + 40));
+        if (m) { i += m[0].length; return parseFloat(m[0]); }
+        fail('nilai tidak dikenal');
+    }
+    const result = val();
+    return result;
+}
+
 // Parser longgar: coba beberapa cara, lalu selamatkan data per baris/dokumen.
 function tryParse(text) {
     const attempts = [
-        function (t) { return t; },
-        function (t) { return t.replace(/[\u0000-\u001f]/g, ' '); },
-        function (t) { return t.replace(/[^\x20-\x7e]/g, ' '); },
+        function (t) { return JSON.parse(t); },
+        function (t) { return JSON.parse(t.replace(/[\u0000-\u001f]/g, ' ')); },
+        function (t) { return JSON.parse(t.replace(/[^\x20-\x7e]/g, ' ')); },
+        function (t) { return slowParse(t); },
     ];
+    let lastErr = '';
     for (let i = 0; i < attempts.length; i++) {
-        try { return { ok: true, v: JSON.parse(attempts[i](text)) }; } catch (e) {}
+        try { return { ok: true, v: attempts[i](String(text)) }; } catch (e) { lastErr = String((e && e.message) || e); }
     }
-    return { ok: false };
+    return { ok: false, err: lastErr };
 }
 
 function parseSegments(text, marker, tailCut) {
@@ -90,9 +194,11 @@ function parseSegments(text, marker, tailCut) {
     return out;
 }
 
+let _lastParseError = '';
 function parseJsonLoose(text) {
     const r = tryParse(text);
     if (r.ok) return r.v;
+    _lastParseError = r.err;
     const t = String(text);
     // Hasil runQuery: array baris {"document":{...}}
     if (t.indexOf('{"document":{"name"') >= 0) {
@@ -108,7 +214,7 @@ function parseJsonLoose(text) {
             return { documents: docs, nextPageToken: tk ? tk[1] : undefined };
         }
     }
-    throw new Error('parse gagal');
+    throw new Error('parse gagal: ' + _lastParseError);
 }
 
 async function fsRequestRaw(url, options) {
@@ -124,7 +230,7 @@ async function fsRequestRaw(url, options) {
     try {
         return parseJsonLoose(text);
     } catch (e) {
-        throw new Error('Respons bukan JSON (status ' + res.status + ', ' + String(text).length + ' karakter): ' + String(text).slice(0, 300));
+        throw new Error('Respons bukan JSON (status ' + res.status + ', ' + String(text).length + ' karakter). ' + String((e && e.message) || e).slice(0, 220));
     }
 }
 
